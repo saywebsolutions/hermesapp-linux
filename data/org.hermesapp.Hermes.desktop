@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Hermes
+GenericName=Pandora Client
+Comment=Listen to Pandora radio
+Exec=hermes
+Icon=org.hermesapp.Hermes
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=pandora;radio;music;
+StartupNotify=true
