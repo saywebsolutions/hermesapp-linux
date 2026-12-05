@@ -4,23 +4,27 @@ A [Pandora](https://www.pandora.com/) client for the Linux desktop: an
 unofficial port of [Hermes](https://github.com/HermesApp/Hermes), the macOS
 Pandora client. Not affiliated with or endorsed by Pandora.
 
-Written in Python with GTK 4, libadwaita and GStreamer. Pandora itself only
+Written in Rust with GTK 4, libadwaita and GStreamer. Pandora itself only
 works from the United States, and you need a Pandora account.
 
-## Run
+## Build and run
 
-Dependencies (Debian/Ubuntu names):
+To build (Debian/Ubuntu names), a Rust toolchain (`cargo`) and:
 
-    sudo apt install python3-gi python3-cryptography gir1.2-gtk-4.0 gir1.2-adw-1 \
-        gir1.2-gstreamer-1.0 gir1.2-soup-3.0 gir1.2-secret-1 \
-        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+    sudo apt install libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev \
+        libsoup-3.0-dev libsecret-1-dev
 
-Needs GTK 4.12+ and libadwaita 1.5+. Developed on GTK 4.18 / libadwaita 1.7;
-older versions are untested.
+To play, the GStreamer plugins:
 
-    make run        # or: python3 -m hermes
-    make install    # into ~/.local (launcher, desktop entry, icon)
-    make test
+    sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+        gstreamer1.0-libav
+
+Needs GTK 4.12+ and libadwaita 1.5+. Developed with Rust 1.100 on GTK 4.18 /
+libadwaita 1.7; older versions are untested.
+
+    make run        # or: cargo run
+    make install    # into ~/.local (binary, desktop entry, icons)
+    make check      # formatting, clippy and the tests
 
 ## What it does
 
@@ -31,6 +35,11 @@ older versions are untested.
 - History of the last 20 songs, with ratings and links to Pandora
 - Resumes the last station on launch; pauses when the computer suspends
 - Desktop notifications for new songs
+- A tray (StatusNotifier) item with the current song, play/pause, skip,
+  ratings and volume by scroll wheel. With a tray, closing the window keeps
+  the music playing; without one, it quits
+- Start at login, hidden in the tray (a switch in Preferences, or
+  `hermes --hidden`)
 - MPRIS: media keys, desktop media controls, `playerctl`
 
 Settings are in `~/.config/hermes/config.json`, history in
@@ -46,7 +55,7 @@ action:
     gapplication action org.hermesapp.Hermes tired
 
 Actions: `playpause`, `play`, `pause`, `next`, `like`, `dislike`, `tired`,
-`new-station`, `preferences`, `sign-out`, `quit`.
+`new-station`, `preferences`, `sign-out`, `about`, `show`, `quit`.
 
 Shortcuts: Ctrl+Space play/pause, Ctrl+Right next, Ctrl+L like, Ctrl+D
 dislike, Ctrl+T tired, Ctrl+N new station, Ctrl+, preferences, Ctrl+Q quit.
@@ -58,7 +67,6 @@ Not ported:
 - Last.fm scrobbling
 - Proxy settings (the system proxy configuration is used)
 - Pause on screensaver / screen lock
-- Menu bar (tray) item; closing the window quits
 - Resuming mid-song after a restart (the station resumes with a new song)
 - AppleScript and Growl, replaced by MPRIS, application actions and
   desktop notifications
@@ -72,13 +80,16 @@ Changed:
 
 ## Testing status
 
-- `make test` runs the API client against an in-process fake server.
-- Against the real Pandora service, only partner login and the rejection of
-  a wrong password have been exercised. **Playing real stations with a real
-  account has not been tested yet.**
-- The interface was exercised end to end against a fake server with local
-  audio (sign-in, playback, ratings, station create/edit, error recovery).
-  The dialogs were checked for behaviour but not for appearance.
+- `make test` runs the API client against an in-process fake server, and
+  the settings, history and autostart files against a temporary folder.
+  The decisions of the player and the session (when to retry, skip or give
+  up; what a rating does; the history) are tested as functions. GStreamer,
+  the window, the tray and MPRIS have no automated tests.
+- With a real account, on KDE Plasma (X11): sign-in from the keyring, the
+  station list, album art, playback, MPRIS and the tray item were seen to
+  work.
+- Not yet exercised: the dialogs, ratings, notifications, pause on
+  suspend, start at login, and recovery from errors.
 
 ## TODO
 
@@ -88,14 +99,10 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 ### First
 
-- [ ] Dogfood with a real account: station list, real streams (AAC and
-      MP3), ratings, seeds. Nothing below matters until this works.
-- [ ] Look at every dialog once; they were tested for behaviour only.
+- [ ] Use every dialog, rating and notification once with a real account.
 
 ### Parity with the macOS app
 
-- [ ] Keep playing with the window closed, with a tray (StatusNotifier)
-      item showing play state and the current song (#104, #115, #128, #208)
 - [ ] Option not to start playing on launch (#153, #353)
 - [ ] Pause on screen lock or screensaver, resume on unlock
       (#135, #154, PR 141, PR 155)
@@ -161,7 +168,9 @@ port does not share. Confirm each is absent rather than assume it.
 
 ### Already handled
 
-Notifications are suppressed while the window is focused (#328), Shuffle
+Playback continues with the window closed, with a tray item showing the
+play state and the current song (#104, #115, #128, #208). Notifications are
+suppressed while the window is focused (#328), Shuffle
 cannot be deleted (#240), a new station plays as soon as it is created
 (#53), stations can be filtered and sorted (#87, #209, #371), and signing
 out to change account is in the menu (#200, #272, #347).

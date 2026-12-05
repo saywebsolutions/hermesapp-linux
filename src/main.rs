@@ -103,7 +103,7 @@ fn icons_dir() -> PathBuf {
         .and_then(|exe| Some(exe.parent()?.parent()?.join("share/hermes/icons")));
     installed
         .filter(|dir| dir.is_dir())
-        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/hermes/icons").into())
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons").into())
 }
 
 impl Ui {
