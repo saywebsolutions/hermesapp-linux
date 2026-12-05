@@ -117,7 +117,7 @@ pub fn history_path() -> PathBuf {
 
 /// An XDG base directory: the variable when it holds an absolute path, else its default under the
 /// home directory.
-fn base_dir(variable: &str, default: &str) -> PathBuf {
+pub(crate) fn base_dir(variable: &str, default: &str) -> PathBuf {
     pick_dir(
         env::var_os(variable).map(PathBuf::from),
         env::var_os("HOME").map(PathBuf::from),

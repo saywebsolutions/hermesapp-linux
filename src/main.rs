@@ -1,0 +1,263 @@
+//! The application: shared services, actions and startup.
+
+use std::cell::{Cell, OnceCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use hermes::app::{App, Event};
+use hermes::mpris::Mpris;
+use hermes::tray::{self, Tray};
+use hermes::window::Window;
+use hermes::{APP_ID, dialogs};
+
+const CSS: &str = ".hermes-play { min-width: 48px; min-height: 48px; }";
+
+/// (name, accelerator). Every action is also reachable from outside the app:
+/// `gapplication action org.hermesapp.Hermes next`.
+const ACTIONS: [(&str, &str); 13] = [
+    ("playpause", "<Primary>space"),
+    ("play", ""),
+    ("pause", ""),
+    ("next", "<Primary>Right"),
+    ("like", "<Primary>l"),
+    ("dislike", "<Primary>d"),
+    ("tired", "<Primary>t"),
+    ("new-station", "<Primary>n"),
+    ("preferences", "<Primary>comma"),
+    ("sign-out", ""),
+    ("about", ""),
+    ("show", ""),
+    ("quit", "<Primary>q"),
+];
+
+/// How long a hidden start waits for a tray before it shows the window after all.
+const TRAY_WAIT_SECONDS: u32 = 5;
+
+struct Ui {
+    application: adw::Application,
+    app: Rc<App>,
+    window: Rc<Window>,
+    tray: OnceCell<Tray>,
+    /// A tray shows the item, so the window can be closed and found again.
+    tray_online: Cell<bool>,
+    _mpris: Rc<Mpris>,
+    /// Keeps the application running while the window is hidden.
+    _hold: gio::ApplicationHoldGuard,
+}
+
+fn main() -> glib::ExitCode {
+    let mut arguments: Vec<String> = std::env::args().collect();
+    let hidden = arguments.iter().any(|argument| argument == "--hidden");
+    arguments.retain(|argument| argument != "--hidden");
+
+    let application = adw::Application::builder().application_id(APP_ID).build();
+    let ui: Rc<OnceCell<Rc<Ui>>> = Rc::default();
+    let failed = Rc::new(Cell::new(false));
+
+    let (started, failure) = (ui.clone(), failed.clone());
+    application.connect_startup(move |application| match Ui::start(application) {
+        Ok(ui) => drop(started.set(ui)),
+        Err(message) => {
+            eprintln!("hermes: {message}");
+            failure.set(true);
+            application.quit();
+        }
+    });
+
+    // The first activation of a hidden start shows nothing; a later one (the launcher, a second
+    // `hermes`) shows the window.
+    let (activated, stay_hidden) = (ui.clone(), Cell::new(hidden));
+    application.connect_activate(move |_| {
+        let Some(ui) = activated.get() else { return };
+        if stay_hidden.replace(false) {
+            let ui = ui.clone();
+            glib::timeout_add_seconds_local_once(TRAY_WAIT_SECONDS, move || {
+                if !ui.tray_online.get() {
+                    ui.window.window.present();
+                }
+            });
+        } else {
+            ui.window.window.present();
+        }
+    });
+
+    application.connect_shutdown(move |_| {
+        if let Some(ui) = ui.get() {
+            ui.app.save_history();
+            ui.app.player.stop();
+        }
+    });
+
+    let code = application.run_with_args(&arguments);
+    if failed.get() { glib::ExitCode::FAILURE } else { code }
+}
+
+/// The folder with the icons that are Hermes's own: next to an installed binary, else in the
+/// source tree it was built from.
+fn icons_dir() -> PathBuf {
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("share/hermes/icons")));
+    installed
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/hermes/icons").into())
+}
+
+impl Ui {
+    fn start(application: &adw::Application) -> Result<Rc<Ui>, String> {
+        let app = App::new()?;
+        let display = gdk::Display::default().ok_or("no display")?;
+        gtk::IconTheme::for_display(&display).add_search_path(icons_dir());
+        gtk::Window::set_default_icon_name(APP_ID);
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(CSS);
+        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+        let ui = Rc::new(Ui {
+            application: application.clone(),
+            window: Window::new(application, app.clone()),
+            _mpris: Mpris::new(application, app.clone()),
+            app,
+            tray: OnceCell::new(),
+            tray_online: Cell::new(false),
+            _hold: application.hold(),
+        });
+
+        for (name, accelerator) in ACTIONS {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(&ui);
+            action.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.act(name);
+                }
+            });
+            application.add_action(&action);
+            if !accelerator.is_empty() {
+                application.set_accels_for_action(&format!("app.{name}"), &[accelerator]);
+            }
+        }
+
+        // Closing the window hides it while a tray shows the item; without one, it quits.
+        let weak = Rc::downgrade(&ui);
+        ui.window.window.connect_close_request(move |window| {
+            match weak.upgrade() {
+                Some(ui) if ui.tray_online.get() => window.set_visible(false),
+                Some(ui) => ui.application.quit(),
+                None => {}
+            }
+            glib::Propagation::Stop
+        });
+
+        let weak = Rc::downgrade(&ui);
+        let tray = Tray::spawn(&icons_dir(), move |command| {
+            if let Some(ui) = weak.upgrade() {
+                ui.on_tray(command);
+            }
+        });
+        if let Some(tray) = tray {
+            let _ = ui.tray.set(tray);
+        }
+
+        let weak = Rc::downgrade(&ui);
+        ui.app.listen(move |event| {
+            if let Some(ui) = weak.upgrade() {
+                ui.on_event(event);
+            }
+        });
+        ui.pause_on_suspend();
+        ui.app.start();
+        Ok(ui)
+    }
+
+    fn act(&self, name: &str) {
+        let (app, window) = (&self.app, &self.window);
+        // Before sign-in only these make sense.
+        if !app.pandora.authenticated() && !matches!(name, "about" | "show" | "quit") {
+            return;
+        }
+        match name {
+            "playpause" => app.player.toggle(),
+            "play" => app.player.play(),
+            "pause" => app.player.pause(),
+            "next" => app.player.next(),
+            "like" => app.like(),
+            "dislike" => app.dislike(),
+            "tired" => app.tired(),
+            "new-station" => window.new_station(),
+            "preferences" => dialogs::preferences(&window.window, app),
+            "sign-out" => app.sign_out(),
+            "about" => dialogs::about(&window.window),
+            "show" => window.window.present(),
+            "quit" => self.application.quit(),
+            _ => unreachable!("an action that is not in ACTIONS"),
+        }
+    }
+
+    fn on_tray(&self, command: tray::Command) {
+        use tray::Command::*;
+        let window = &self.window.window;
+        match command {
+            ToggleWindow if window.is_visible() && window.is_active() => window.set_visible(false),
+            ToggleWindow | ShowWindow => window.present(),
+            PlayPause => self.act("playpause"),
+            Next => self.act("next"),
+            Like => self.act("like"),
+            Dislike => self.act("dislike"),
+            Tired => self.act("tired"),
+            Quit => self.application.quit(),
+            Volume(change) => self.app.set_volume(self.app.player.volume() + change),
+            Online(online) => self.tray_online.set(online),
+        }
+    }
+
+    fn on_event(&self, event: &Event) {
+        let player = &self.app.player;
+        let song = player.song();
+        if let Some(tray) = self.tray.get() {
+            let song = song.clone().unwrap_or_default();
+            tray.update(tray::Status {
+                liked: song.rating == 1,
+                title: song.title,
+                artist: song.artist,
+                station: player.station().map(|station| station.name).unwrap_or_default(),
+                playing: player.playing(),
+            });
+        }
+        if *event == Event::Song
+            && let Some(song) = song
+            && self.app.settings.get().notify
+            && !(self.window.window.is_visible() && self.window.window.is_active())
+        {
+            let notification = gio::Notification::new(&song.title);
+            notification.set_body(Some(&format!("{} — {}", song.artist, song.album)));
+            self.application.send_notification(Some("song"), &notification);
+        }
+    }
+
+    /// Pause before the computer sleeps, so music does not blare out when it wakes up.
+    fn pause_on_suspend(self: &Rc<Self>) {
+        // No system bus (e.g. in a container): nothing to do.
+        let Ok(bus) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let subscription = bus.subscribe_to_signal(
+            Some("org.freedesktop.login1"),
+            Some("org.freedesktop.login1.Manager"),
+            Some("PrepareForSleep"),
+            Some("/org/freedesktop/login1"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let (Some(ui), Some((true,))) = (weak.upgrade(), signal.parameters.get::<(bool,)>()) {
+                    ui.app.player.pause();
+                }
+            },
+        );
+        // The subscription lasts as long as the process: it is leaked on purpose.
+        std::mem::forget(subscription);
+    }
+}

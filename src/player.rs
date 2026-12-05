@@ -1,0 +1,382 @@
+//! Station playback: a song queue fed by Pandora, played through GStreamer.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use gst::prelude::*;
+use gtk::glib;
+
+use crate::net::Http;
+use crate::pandora::{Pandora, Song, Station, system_clock};
+use crate::settings::Settings;
+
+const RETRIES_PER_SONG: u32 = 2;
+/// Stop instead of asking Pandora for playlist after playlist when nothing plays; excessive
+/// station.getPlaylist calls get an account blocked.
+const MAX_FAILED_SONGS: u32 = 4;
+
+pub enum Event {
+    /// A new song started, or playback stopped.
+    Song,
+    /// Playing/paused/loading changed.
+    State,
+    /// Playback gave up: a message, and Pandora's error code if there was one. `play()` tries
+    /// again.
+    Failed(String, Option<i64>),
+}
+
+#[derive(Default)]
+struct State {
+    station: Option<Station>,
+    song: Option<Song>,
+    /// What the user asked for, not the pipeline state.
+    playing: bool,
+    /// Waiting for Pandora or for the stream to start.
+    loading: bool,
+    queue: VecDeque<Song>,
+    /// Token of the station a playlist is on its way for.
+    fetching: Option<String>,
+    tries: u32,
+    failed_songs: u32,
+    /// Where to seek to after a retry.
+    resume_at: Option<gst::ClockTime>,
+    volume: f64,
+}
+
+pub struct Player {
+    pandora: Rc<Pandora<Http>>,
+    settings: Rc<Settings>,
+    bin: gst::Element,
+    state: RefCell<State>,
+    listener: RefCell<Option<Rc<dyn Fn(Event)>>>,
+    watch: RefCell<Option<gst::bus::BusWatchGuard>>,
+}
+
+impl Player {
+    pub fn new(pandora: Rc<Pandora<Http>>, settings: Rc<Settings>) -> Result<Rc<Player>, String> {
+        let missing = |_| "GStreamer element 'playbin' is missing (install gstreamer1.0-plugins-base)".to_string();
+        gst::init().map_err(|error| error.to_string())?;
+        let bin = gst::ElementFactory::make("playbin").build().map_err(missing)?;
+        // Audio only.
+        bin.set_property(
+            "video-sink",
+            gst::ElementFactory::make("fakesink").build().map_err(missing)?,
+        );
+        let state = RefCell::new(State {
+            volume: 1.0,
+            ..Default::default()
+        });
+        let player = Rc::new(Player {
+            pandora,
+            settings,
+            bin,
+            state,
+            listener: RefCell::default(),
+            watch: RefCell::default(),
+        });
+
+        let weak = Rc::downgrade(&player);
+        let bus = player.bin.bus().expect("a pipeline has a bus");
+        let watch = bus.add_watch_local(move |_, message| {
+            if let Some(player) = weak.upgrade() {
+                match message.view() {
+                    gst::MessageView::Eos(_) => player.next(),
+                    gst::MessageView::Error(error) => player.on_error(error.error().message()),
+                    gst::MessageView::Buffering(buffering) => player.on_buffering(buffering.percent()),
+                    gst::MessageView::AsyncDone(_) => player.on_async_done(),
+                    _ => {}
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+        player.watch.replace(Some(watch.map_err(|error| error.to_string())?));
+        Ok(player)
+    }
+
+    /// Who hears what happens; one listener, the application.
+    pub fn listen(&self, listener: impl Fn(Event) + 'static) {
+        self.listener.replace(Some(Rc::new(listener)));
+    }
+
+    fn emit(&self, event: Event) {
+        let listener = self.listener.borrow().clone();
+        if let Some(listener) = listener {
+            listener(event);
+        }
+    }
+
+    // -- control --------------------------------------------------------------------------------
+
+    /// Switch stations. `None` stops playback.
+    pub fn play_station(self: &Rc<Self>, station: Option<Station>) {
+        if let (Some(new), Some(old)) = (&station, self.station())
+            && new.token == old.token
+        {
+            return;
+        }
+        self.halt();
+        let playing = station.is_some();
+        {
+            let mut state = self.state.borrow_mut();
+            state.station = station;
+            state.fetching = None;
+            state.queue.clear();
+            state.failed_songs = 0;
+            state.playing = playing;
+            state.loading = false;
+        }
+        self.set_song(None);
+        if playing { self.next() } else { self.emit(Event::State) }
+    }
+
+    pub fn play(self: &Rc<Self>) {
+        if self.station().is_none() || self.playing() {
+            return;
+        }
+        self.state.borrow_mut().playing = true;
+        if self.song().is_none() {
+            self.next();
+        } else {
+            let _ = self.bin.set_state(gst::State::Playing);
+            self.emit(Event::State);
+        }
+    }
+
+    pub fn pause(&self) {
+        if !self.playing() {
+            return;
+        }
+        self.state.borrow_mut().playing = false;
+        let _ = self.bin.set_state(gst::State::Paused);
+        self.emit(Event::State);
+    }
+
+    pub fn toggle(self: &Rc<Self>) {
+        if self.playing() { self.pause() } else { self.play() }
+    }
+
+    /// Skip to the next song, fetching more from Pandora as needed.
+    pub fn next(self: &Rc<Self>) {
+        if self.station().is_none() {
+            return;
+        }
+        self.halt();
+        let next = {
+            let mut state = self.state.borrow_mut();
+            state.playing = true;
+            state.loading = true;
+            state.queue.pop_front()
+        };
+        match next {
+            None => {
+                self.set_song(None);
+                self.fetch();
+            }
+            Some(song) => {
+                self.state.borrow_mut().tries = 0;
+                self.set_song(Some(song));
+                self.start();
+            }
+        }
+        self.emit(Event::State);
+    }
+
+    /// Drop queued songs, e.g. after a dislike: they are probably related to the disliked one.
+    pub fn clear_queue(&self) {
+        self.state.borrow_mut().queue.clear();
+    }
+
+    pub fn stop(self: &Rc<Self>) {
+        self.play_station(None);
+    }
+
+    // -- status ---------------------------------------------------------------------------------
+
+    pub fn station(&self) -> Option<Station> {
+        self.state.borrow().station.clone()
+    }
+
+    pub fn song(&self) -> Option<Song> {
+        self.state.borrow().song.clone()
+    }
+
+    pub fn playing(&self) -> bool {
+        self.state.borrow().playing
+    }
+
+    pub fn loading(&self) -> bool {
+        self.state.borrow().loading
+    }
+
+    /// Records a rating on the current song, if `token` is its.
+    pub fn set_rating(&self, token: &str, rating: i64) {
+        if let Some(song) = self.state.borrow_mut().song.as_mut().filter(|song| song.token == token) {
+            song.rating = rating;
+        }
+    }
+
+    /// Seconds into the current song.
+    pub fn position(&self) -> Option<f64> {
+        let position = self.bin.query_position::<gst::ClockTime>()?;
+        self.song().map(|_| position.nseconds() as f64 / 1e9)
+    }
+
+    pub fn duration(&self) -> Option<f64> {
+        let duration = self
+            .bin
+            .query_duration::<gst::ClockTime>()
+            .filter(|duration| duration.nseconds() > 0)?;
+        self.song().map(|_| duration.nseconds() as f64 / 1e9)
+    }
+
+    /// 0.0 to 1.0 on a perceptual (cubic) scale.
+    pub fn volume(&self) -> f64 {
+        self.state.borrow().volume
+    }
+
+    pub fn set_volume(&self, volume: f64) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.state.borrow_mut().volume = volume;
+        self.bin.set_property("volume", volume.powi(3));
+    }
+
+    // -- internals ------------------------------------------------------------------------------
+
+    fn halt(&self) {
+        let _ = self.bin.set_state(gst::State::Null);
+        self.state.borrow_mut().resume_at = None;
+    }
+
+    fn set_song(&self, mut song: Option<Song>) {
+        if let Some(song) = &mut song {
+            song.play_date = system_clock() as f64;
+        }
+        self.state.borrow_mut().song = song;
+        self.emit(Event::Song);
+    }
+
+    fn start(&self) {
+        let Some(song) = self.song() else { return };
+        let _ = self.bin.set_state(gst::State::Null);
+        self.bin.set_property("uri", song.url(&self.settings.get().quality));
+        self.bin.set_property("volume", self.volume().powi(3));
+        let _ = self.bin.set_state(if self.playing() {
+            gst::State::Playing
+        } else {
+            gst::State::Paused
+        });
+    }
+
+    fn fetch(self: &Rc<Self>) {
+        let Some(station) = self.station() else { return };
+        if self.state.borrow().fetching.as_ref() == Some(&station.token) {
+            return;
+        }
+        self.state.borrow_mut().fetching = Some(station.token.clone());
+        let player = self.clone();
+        glib::spawn_future_local(async move {
+            let fetched = player.pandora.fetch_playlist(&station.token).await;
+            // Once the user has moved on to another station, that station has its own request, so
+            // this reply is dropped.
+            if player.station().is_none_or(|current| current.token != station.token) {
+                return;
+            }
+            player.state.borrow_mut().fetching = None;
+            let waiting = player.song().is_none();
+            match fetched {
+                Ok(songs) => {
+                    let quality = player.settings.get().quality;
+                    let playable = songs.into_iter().filter(|song| !song.url(&quality).is_empty());
+                    player.state.borrow_mut().queue.extend(playable);
+                    if waiting && player.playing() {
+                        if player.state.borrow().queue.is_empty() {
+                            player.give_up("Pandora returned no playable songs.".to_string(), None);
+                        } else {
+                            player.next();
+                        }
+                    }
+                }
+                Err(error) if waiting => player.give_up(error.to_string(), error.code),
+                Err(_) => {}
+            }
+        });
+    }
+
+    fn give_up(&self, message: String, code: Option<i64>) {
+        self.halt();
+        {
+            let mut state = self.state.borrow_mut();
+            state.playing = false;
+            state.loading = false;
+        }
+        self.emit(Event::State);
+        self.emit(Event::Failed(message, code));
+    }
+
+    /// The stream is prerolled: it works.
+    fn on_async_done(self: &Rc<Self>) {
+        let resume_at = self.state.borrow_mut().resume_at.take();
+        if let Some(position) = resume_at {
+            let _ = self
+                .bin
+                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, position);
+            return;
+        }
+        let top_up = {
+            let mut state = self.state.borrow_mut();
+            state.failed_songs = 0;
+            state.queue.len() < 2
+        };
+        if top_up {
+            self.fetch(); // now that we know streams play
+        }
+        if self.loading() {
+            self.state.borrow_mut().loading = false;
+            self.emit(Event::State);
+        }
+    }
+
+    fn on_buffering(&self, percent: i32) {
+        if self.playing() && self.song().is_some() {
+            let _ = self.bin.set_state(if percent >= 100 {
+                gst::State::Playing
+            } else {
+                gst::State::Paused
+            });
+        }
+    }
+
+    fn on_error(self: &Rc<Self>, message: &str) {
+        if self.song().is_none() {
+            return;
+        }
+        // Retry the same song first, keeping our place in it. A stream that died while paused for
+        // a long time recovers this way.
+        if self.state.borrow().tries < RETRIES_PER_SONG {
+            let position = self
+                .bin
+                .query_position::<gst::ClockTime>()
+                .filter(|position| position.nseconds() > 0);
+            let resume = self.state.borrow().resume_at.or(position);
+            self.state.borrow_mut().tries += 1;
+            self.start();
+            self.state.borrow_mut().resume_at = resume;
+            return;
+        }
+        // Still failing: move on. Stream URLs expire, so after a long pause the rest of the queue
+        // may fail the same way before a fresh playlist works; MAX_FAILED_SONGS allows for that.
+        let failed = {
+            let mut state = self.state.borrow_mut();
+            state.failed_songs += 1;
+            state.failed_songs
+        };
+        if failed >= MAX_FAILED_SONGS {
+            self.state.borrow_mut().failed_songs = 0;
+            self.set_song(None);
+            self.give_up(format!("Could not play audio: {message}"), None);
+        } else {
+            self.next();
+        }
+    }
+}

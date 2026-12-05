@@ -1,0 +1,867 @@
+//! The main window: sign-in, station list, history and the player.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+
+use crate::app::{App, Event, Screen};
+use crate::dialogs;
+use crate::pandora::{Song, Station, sort_stations};
+
+fn clock(seconds: Option<f64>) -> String {
+    match seconds {
+        None => "-:--".to_string(),
+        Some(seconds) => format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60),
+    }
+}
+
+fn icon_button(icon: &str, tooltip: &str, css: &[&str]) -> gtk::Button {
+    gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .css_classes(css.to_vec())
+        .build()
+}
+
+fn label(css: &[&str]) -> gtk::Label {
+    gtk::Label::builder()
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(css.to_vec())
+        .build()
+}
+
+fn menu_item(text: &str, action: &str, target: &glib::Variant) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(text), None);
+    item.set_action_and_target_value(Some(action), Some(target));
+    item
+}
+
+pub struct Window {
+    app: Rc<App>,
+    pub window: adw::ApplicationWindow,
+    root: gtk::Stack,
+    toasts: adw::ToastOverlay,
+    // Sign-in.
+    username: adw::EntryRow,
+    password: adw::PasswordEntryRow,
+    login_error: gtk::Label,
+    sign_in_button: gtk::Button,
+    // Sidebar.
+    filter: gtk::SearchEntry,
+    stations: gtk::ListBox,
+    /// The stations of the list's rows, in the same order.
+    rows: RefCell<Vec<Station>>,
+    history: gtk::ListBox,
+    split: adw::OverlaySplitView,
+    // Content.
+    title: adw::WindowTitle,
+    content: gtk::Stack,
+    status: adw::StatusPage,
+    status_button: gtk::Button,
+    // Player.
+    art: gtk::Picture,
+    art_stack: gtk::Stack,
+    /// The address of the art that is shown or on its way.
+    art_url: Rc<RefCell<String>>,
+    song_title: gtk::Label,
+    song_artist: gtk::Label,
+    song_album: gtk::Label,
+    progress: gtk::ProgressBar,
+    time: gtk::Label,
+    like: gtk::ToggleButton,
+    dislike: gtk::Button,
+    playpause: gtk::Button,
+    more: gtk::MenuButton,
+    volume: gtk::ScaleButton,
+}
+
+impl Window {
+    pub fn new(application: &adw::Application, app: Rc<App>) -> Rc<Window> {
+        // -- sign-in ----------------------------------------------------------------------------
+        let username = adw::EntryRow::builder().title("Email").build();
+        let password = adw::PasswordEntryRow::builder().title("Password").build();
+        let fields = adw::PreferencesGroup::new();
+        fields.add(&username);
+        fields.add(&password);
+        let login_error = gtk::Label::builder()
+            .wrap(true)
+            .visible(false)
+            .css_classes(["error"])
+            .build();
+        let sign_in_button = gtk::Button::builder()
+            .label("Sign In")
+            .halign(gtk::Align::Center)
+            .css_classes(["suggested-action", "pill"])
+            .build();
+        let form = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(18)
+            .valign(gtk::Align::Center)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+        let heading = label(&["title-1"]);
+        heading.set_label("Sign in to Pandora");
+        form.append(&heading);
+        form.append(&fields);
+        form.append(&login_error);
+        form.append(&sign_in_button);
+        let login = adw::ToolbarView::builder()
+            .content(&adw::Clamp::builder().child(&form).maximum_size(380).build())
+            .build();
+        login.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+
+        // -- sidebar: stations and history ------------------------------------------------------
+        let filter = gtk::SearchEntry::builder()
+            .placeholder_text("Filter stations")
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(4)
+            .build();
+        let stations = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        let station_page = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        station_page.append(&filter);
+        let scrolled = |child: &gtk::ListBox| {
+            gtk::ScrolledWindow::builder()
+                .child(child)
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .build()
+        };
+        station_page.append(&scrolled(&stations));
+
+        let history = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        history.set_placeholder(Some(
+            &adw::StatusPage::builder()
+                .title("No History")
+                .description("Songs you play appear here.")
+                .build(),
+        ));
+
+        let pages = adw::ViewStack::new();
+        pages.add_titled_with_icon(&station_page, Some("stations"), "Stations", "audio-x-generic-symbolic");
+        pages.add_titled_with_icon(
+            &scrolled(&history),
+            Some("history"),
+            "History",
+            "document-open-recent-symbolic",
+        );
+        let new_station = icon_button("list-add-symbolic", "New Station", &[]);
+        new_station.set_action_name(Some("app.new-station"));
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(&pages)
+            .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let sidebar_bar = adw::HeaderBar::builder().title_widget(&switcher).build();
+        sidebar_bar.pack_start(&new_station);
+        let sidebar = adw::ToolbarView::builder().content(&pages).build();
+        sidebar.add_top_bar(&sidebar_bar);
+
+        // -- content: the player, or a status page when there is nothing to play ----------------
+        let status_button = gtk::Button::builder()
+            .label("Retry")
+            .halign(gtk::Align::Center)
+            .css_classes(["pill"])
+            .build();
+        let status = adw::StatusPage::builder().child(&status_button).build();
+
+        let art = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .can_shrink(true)
+            .build();
+        let placeholder = gtk::Image::builder()
+            .icon_name("audio-x-generic-symbolic")
+            .pixel_size(96)
+            .css_classes(["dim-label"])
+            .build();
+        let art_stack = gtk::Stack::builder()
+            .overflow(gtk::Overflow::Hidden)
+            .halign(gtk::Align::Center)
+            .width_request(256)
+            .height_request(256)
+            .css_classes(["card"])
+            .build();
+        art_stack.add_named(&placeholder, Some("none"));
+        art_stack.add_named(&art, Some("art"));
+
+        let song_title = label(&["title-2"]);
+        let song_artist = label(&[]);
+        let song_album = label(&["dim-label"]);
+        let progress = gtk::ProgressBar::builder().margin_top(6).build();
+        let time = label(&["caption", "numeric", "dim-label"]);
+
+        let like = gtk::ToggleButton::builder()
+            .icon_name("hermes-thumbs-up-symbolic")
+            .tooltip_text("Like")
+            .valign(gtk::Align::Center)
+            .css_classes(["circular"])
+            .build();
+        let dislike = icon_button("hermes-thumbs-down-symbolic", "Dislike", &["circular"]);
+        let playpause = icon_button(
+            "media-playback-start-symbolic",
+            "Play",
+            &["circular", "suggested-action", "hermes-play"],
+        );
+        let next = icon_button("media-skip-forward-symbolic", "Next Song", &["circular"]);
+        next.set_action_name(Some("app.next"));
+        playpause.set_action_name(Some("app.playpause"));
+
+        let more_menu = gio::Menu::new();
+        let section = gio::Menu::new();
+        section.append(Some("Tired of This Song"), Some("app.tired"));
+        more_menu.append_section(None, &section);
+        let section = gio::Menu::new();
+        for (text, kind) in [("Song", "title"), ("Artist", "artist"), ("Album", "album")] {
+            section.append(
+                Some(&format!("Open {text} on Pandora")),
+                Some(&format!("win.open-{kind}")),
+            );
+        }
+        more_menu.append_section(None, &section);
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&more_menu)
+            .tooltip_text("More")
+            .valign(gtk::Align::Center)
+            .css_classes(["circular"])
+            .build();
+
+        let volume = gtk::ScaleButton::new(
+            0.0,
+            1.0,
+            0.05,
+            &[
+                "audio-volume-muted-symbolic",
+                "audio-volume-high-symbolic",
+                "audio-volume-low-symbolic",
+                "audio-volume-medium-symbolic",
+            ],
+        );
+        volume.set_value(app.player.volume());
+        volume.set_tooltip_text(Some("Volume"));
+        volume.set_valign(gtk::Align::Center);
+        volume.add_css_class("circular");
+
+        let controls = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .margin_top(6)
+            .build();
+        controls.append(&like);
+        controls.append(&dislike);
+        controls.append(&playpause);
+        controls.append(&next);
+        controls.append(&more);
+        controls.append(&volume);
+
+        let player = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .margin_top(18)
+            .margin_bottom(18)
+            .margin_start(18)
+            .margin_end(18)
+            .build();
+        player.append(&art_stack);
+        player.append(&gtk::Box::builder().height_request(6).build());
+        player.append(&song_title);
+        player.append(&song_artist);
+        player.append(&song_album);
+        player.append(&progress);
+        player.append(&time);
+        player.append(&controls);
+
+        let content = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .build();
+        content.add_named(&status, Some("status"));
+        content.add_named(
+            &adw::Clamp::builder().child(&player).maximum_size(360).build(),
+            Some("player"),
+        );
+
+        let menu = gio::Menu::new();
+        let section = gio::Menu::new();
+        section.append(Some("Preferences"), Some("app.preferences"));
+        section.append(Some("Sign Out"), Some("app.sign-out"));
+        menu.append_section(None, &section);
+        let section = gio::Menu::new();
+        section.append(Some("About Hermes"), Some("app.about"));
+        section.append(Some("Quit"), Some("app.quit"));
+        menu.append_section(None, &section);
+
+        let title = adw::WindowTitle::new("Hermes", "");
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar)
+            .min_sidebar_width(280.0)
+            .max_sidebar_width(320.0)
+            .build();
+        let toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Toggle Sidebar")
+            .valign(gtk::Align::Center)
+            .build();
+        split
+            .bind_property("show-sidebar", &toggle, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+        let content_bar = adw::HeaderBar::builder().title_widget(&title).build();
+        content_bar.pack_start(&toggle);
+        content_bar.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .menu_model(&menu)
+                .tooltip_text("Main Menu")
+                .primary(true)
+                .build(),
+        );
+        let content_view = adw::ToolbarView::builder().content(&content).build();
+        content_view.add_top_bar(&content_bar);
+        split.set_content(Some(&content_view));
+
+        // -- the window -------------------------------------------------------------------------
+        let root = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .build();
+        let spinner = gtk::Spinner::builder()
+            .spinning(true)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .width_request(32)
+            .height_request(32)
+            .build();
+        root.add_named(&spinner, Some("loading"));
+        root.add_named(&login, Some("login"));
+        root.add_named(&split, Some("main"));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&root));
+        let window = adw::ApplicationWindow::builder()
+            .application(application)
+            .title("Hermes")
+            .default_width(880)
+            .default_height(660)
+            .content(&toasts)
+            .build();
+        let narrow =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 600sp").expect("a valid condition"));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
+
+        let this = Rc::new(Window {
+            app,
+            window,
+            root,
+            toasts,
+            username,
+            password,
+            login_error,
+            sign_in_button,
+            filter,
+            stations,
+            rows: RefCell::default(),
+            history,
+            split,
+            title,
+            content,
+            status,
+            status_button,
+            art,
+            art_stack,
+            art_url: Rc::default(),
+            song_title,
+            song_artist,
+            song_album,
+            progress,
+            time,
+            like,
+            dislike,
+            playpause,
+            more,
+            volume,
+        });
+        this.connect();
+        this.add_actions();
+        this.refresh_stations();
+        this.refresh_history();
+        this.refresh_song();
+        this.refresh_screen();
+        this
+    }
+
+    /// Wires the widgets and the application's events to the methods below. Every closure holds
+    /// the window weakly, so the widgets do not keep it alive.
+    fn connect(self: &Rc<Self>) {
+        /// A closure that runs its body with the window, as long as there is one.
+        macro_rules! on {
+            (|$this:ident $(, $argument:pat_param)*| $body:expr) => {{
+                let weak = Rc::downgrade(self);
+                move |$($argument),*| {
+                    if let Some($this) = weak.upgrade() {
+                        $body
+                    }
+                }
+            }};
+        }
+        self.password.connect_entry_activated(on!(|this, _| this.sign_in()));
+        self.sign_in_button.connect_clicked(on!(|this, _| this.sign_in()));
+        self.status_button.connect_clicked(on!(|this, _| this.app.retry()));
+        self.like.connect_clicked(on!(|this, _| this.app.like()));
+        self.dislike.connect_clicked(on!(|this, _| this.app.dislike()));
+        self.filter
+            .connect_search_changed(on!(|this, _| this.stations.invalidate_filter()));
+        self.volume.connect_value_changed(on!(|this, _, value| {
+            if (value - this.app.player.volume()).abs() > 0.001 {
+                this.app.set_volume(value);
+            }
+        }));
+        self.stations.connect_row_activated(on!(|this, _, row| {
+            let station = this.rows.borrow().get(row.index() as usize).cloned();
+            if let Some(station) = station {
+                this.play(station);
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        self.stations.set_filter_func(move |row| {
+            let Some(this) = weak.upgrade() else { return true };
+            let wanted = this.filter.text().trim().to_lowercase();
+            let rows = this.rows.borrow();
+            rows.get(row.index() as usize)
+                .is_none_or(|station| station.name.to_lowercase().contains(&wanted))
+        });
+        self.app.listen(on!(|this, event| this.on_event(event)));
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(500), move || match weak.upgrade() {
+            Some(this) => {
+                this.tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+    }
+
+    fn add_actions(self: &Rc<Self>) {
+        let add =
+            |name: &str, parameter: Option<&glib::VariantTy>, run: Box<dyn Fn(&Rc<Window>, Option<&glib::Variant>)>| {
+                let action = gio::SimpleAction::new(name, parameter);
+                let weak = Rc::downgrade(self);
+                action.connect_activate(move |_, parameter| {
+                    if let Some(this) = weak.upgrade() {
+                        run(&this, parameter);
+                    }
+                });
+                self.window.add_action(&action);
+            };
+        // An action on the station with the token it is given, if that station still exists.
+        let station = |run: fn(&Rc<Window>, Station)| -> Box<dyn Fn(&Rc<Window>, Option<&glib::Variant>)> {
+            Box::new(move |this, token| {
+                let token = token.and_then(|token| token.str().map(str::to_string));
+                let found = this
+                    .app
+                    .pandora
+                    .stations()
+                    .into_iter()
+                    .find(|station| Some(&station.token) == token.as_ref());
+                if let Some(found) = found {
+                    run(this, found);
+                }
+            })
+        };
+        let rate = |liked: bool| -> Box<dyn Fn(&Rc<Window>, Option<&glib::Variant>)> {
+            Box::new(move |this, index| {
+                let index = index.and_then(|index| index.get::<i32>()).unwrap_or(-1);
+                if let Some(song) = this.app.history().get(index as usize) {
+                    this.app.rate(song.clone(), liked);
+                }
+            })
+        };
+        let text = Some(glib::VariantTy::STRING);
+        add(
+            "station-rename",
+            text,
+            station(|this, station| this.rename_station(station)),
+        );
+        add(
+            "station-edit",
+            text,
+            station(|this, station| dialogs::station(&this.window, &this.app, &station)),
+        );
+        add(
+            "station-delete",
+            text,
+            station(|this, station| this.delete_station(station)),
+        );
+        add("history-like", Some(glib::VariantTy::INT32), rate(true));
+        add("history-dislike", Some(glib::VariantTy::INT32), rate(false));
+        add(
+            "open-url",
+            text,
+            Box::new(|_, url| open(url.and_then(|url| url.str()).unwrap_or_default())),
+        );
+        let urls: [(&str, fn(&Song) -> &String); 3] = [
+            ("title", |song| &song.title_url),
+            ("artist", |song| &song.artist_url),
+            ("album", |song| &song.album_url),
+        ];
+        for (kind, url) in urls {
+            let run = move |this: &Rc<Window>, _: Option<&glib::Variant>| {
+                if let Some(song) = this.app.player.song() {
+                    open(url(&song));
+                }
+            };
+            add(&format!("open-{kind}"), None, Box::new(run));
+        }
+    }
+
+    fn on_event(self: &Rc<Self>, event: &Event) {
+        match event {
+            Event::Screen => self.refresh_screen(),
+            Event::Stations => self.refresh_stations(),
+            Event::Song => self.refresh_song(),
+            Event::State => self.refresh_state(),
+            Event::Ratings => self.refresh_ratings(),
+            Event::Volume => {
+                if (self.volume.value() - self.app.player.volume()).abs() > 0.001 {
+                    self.volume.set_value(self.app.player.volume());
+                }
+            }
+            Event::Toast(message) => self
+                .toasts
+                .add_toast(adw::Toast::new(&glib::markup_escape_text(message))),
+        }
+    }
+
+    // -- signing in -----------------------------------------------------------------------------
+
+    fn sign_in(&self) {
+        let username = self.username.text().trim().to_string();
+        let password = self.password.text().to_string();
+        if username.is_empty() || password.is_empty() || !self.sign_in_button.is_sensitive() {
+            return;
+        }
+        self.sign_in_button.set_sensitive(false);
+        self.login_error.set_visible(false);
+        self.app.sign_in(username, password);
+    }
+
+    fn show_login(&self, error: Option<&str>) {
+        if self.username.text().is_empty() {
+            self.username.set_text(&self.app.settings.get().username); // else keep what the user typed
+        }
+        self.password.set_text("");
+        self.login_error.set_label(error.unwrap_or_default());
+        self.login_error.set_visible(error.is_some());
+        self.sign_in_button.set_sensitive(true);
+        self.root.set_visible_child_name("login");
+        if self.username.text().is_empty() {
+            self.username.grab_focus();
+        } else {
+            self.password.grab_focus();
+        }
+    }
+
+    // -- the screen -----------------------------------------------------------------------------
+
+    fn refresh_screen(&self) {
+        match self.app.screen() {
+            Screen::Loading => self.root.set_visible_child_name("loading"),
+            Screen::Login(error) => self.show_login(error.as_deref()),
+            Screen::Main => {
+                self.root.set_visible_child_name("main");
+                self.refresh_content();
+            }
+        }
+    }
+
+    /// The content area: what failed, the player, or a hint when there is nothing to play.
+    fn refresh_content(&self) {
+        self.select_playing();
+        if let Some(message) = self.app.failure() {
+            self.status.set_icon_name(Some("dialog-warning-symbolic"));
+            self.status.set_title("Something Went Wrong");
+            self.status.set_description(Some(&glib::markup_escape_text(&message)));
+            self.status_button.set_visible(true);
+            self.content.set_visible_child_name("status");
+        } else if self.app.player.station().is_some() {
+            self.content.set_visible_child_name("player");
+        } else {
+            self.status.set_icon_name(Some("audio-x-generic-symbolic"));
+            self.status.set_title("Choose a Station");
+            self.status.set_description(Some(
+                "Pick a station from the sidebar, or create one with the + button.",
+            ));
+            self.status_button.set_visible(false);
+            self.content.set_visible_child_name("status");
+        }
+    }
+
+    // -- stations -------------------------------------------------------------------------------
+
+    fn refresh_stations(&self) {
+        self.stations.remove_all();
+        let sorted = sort_stations(&self.app.pandora.stations(), &self.app.settings.get().sort);
+        for station in &sorted {
+            let row = gtk::Box::builder().spacing(6).build();
+            let name = label(&[]);
+            name.set_label(&station.name);
+            name.set_xalign(0.0);
+            name.set_hexpand(true);
+            name.set_tooltip_text(Some(&station.name));
+            row.append(&name);
+            if !station.is_quickmix {
+                let menu = gio::Menu::new();
+                let token = station.token.to_variant();
+                if station.allow_rename {
+                    menu.append_item(&menu_item("Rename…", "win.station-rename", &token));
+                }
+                menu.append_item(&menu_item("Edit Seeds and Ratings…", "win.station-edit", &token));
+                menu.append_item(&menu_item("Delete…", "win.station-delete", &token));
+                row.append(
+                    &gtk::MenuButton::builder()
+                        .icon_name("view-more-symbolic")
+                        .menu_model(&menu)
+                        .tooltip_text("Station Options")
+                        .css_classes(["flat"])
+                        .build(),
+                );
+            }
+            self.stations.append(&row);
+        }
+        self.rows.replace(sorted);
+        self.stations.invalidate_filter();
+        self.select_playing();
+    }
+
+    fn select_playing(&self) {
+        let playing = self.app.player.station();
+        let index = self
+            .rows
+            .borrow()
+            .iter()
+            .position(|station| playing.as_ref().is_some_and(|p| p.token == station.token));
+        let row = index.and_then(|index| self.stations.row_at_index(index as i32));
+        self.stations.select_row(row.as_ref()); // None clears the selection
+    }
+
+    fn play(&self, station: Station) {
+        self.app.play(station);
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(false);
+        }
+    }
+
+    pub fn new_station(self: &Rc<Self>) {
+        let app = self.app.clone();
+        dialogs::search(&self.window, &self.app, "New Station", true, move |token| {
+            app.create_station(token)
+        });
+    }
+
+    fn rename_station(&self, station: Station) {
+        let app = self.app.clone();
+        let name = station.name.clone();
+        dialogs::rename(&self.window, &name, move |name| {
+            app.rename_station(station.clone(), name)
+        });
+    }
+
+    fn delete_station(&self, station: Station) {
+        let app = self.app.clone();
+        dialogs::confirm(
+            &self.window,
+            &format!("Delete “{}”?", station.name),
+            "The station is removed from your Pandora account.",
+            "Delete",
+            move || app.delete_station(station.clone()),
+        );
+    }
+
+    // -- songs ----------------------------------------------------------------------------------
+
+    fn refresh_song(&self) {
+        let song = self.app.player.song();
+        let station = self.app.player.station();
+        self.title
+            .set_title(station.as_ref().map_or("Hermes", |station| &station.name));
+        let texts: [(&gtk::Label, fn(&Song) -> &String); 3] = [
+            (&self.song_title, |song| &song.title),
+            (&self.song_artist, |song| &song.artist),
+            (&self.song_album, |song| &song.album),
+        ];
+        for (widget, text) in texts {
+            let text = song.as_ref().map(text);
+            widget.set_label(text.map_or("", String::as_str));
+            widget.set_tooltip_text(text.map(String::as_str));
+        }
+        self.progress.set_fraction(0.0);
+        self.time.set_label("");
+        self.load_art(song.map(|song| song.art).unwrap_or_default());
+        self.refresh_ratings();
+        self.refresh_state();
+        self.refresh_content();
+    }
+
+    fn load_art(&self, url: String) {
+        if url == *self.art_url.borrow() {
+            return;
+        }
+        self.art_url.replace(url.clone());
+        self.art_stack.set_visible_child_name("none");
+        if url.is_empty() {
+            return;
+        }
+        let (http, art, stack, shown) = (
+            self.app.http.clone(),
+            self.art.clone(),
+            self.art_stack.clone(),
+            self.art_url.clone(),
+        );
+        glib::spawn_future_local(async move {
+            let Some(data) = http.get(&url).await else { return };
+            if *shown.borrow() != url {
+                return; // another song has started meanwhile
+            }
+            if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)) {
+                art.set_paintable(Some(&texture));
+                stack.set_visible_child_name("art");
+            }
+        });
+    }
+
+    fn refresh_ratings(&self) {
+        let liked = self.app.player.song().is_some_and(|song| song.rating == 1);
+        self.like.set_active(liked);
+        self.refresh_history();
+    }
+
+    fn refresh_state(&self) {
+        let player = &self.app.player;
+        let (song, playing) = (player.song(), player.playing());
+        self.playpause.set_icon_name(if playing {
+            "media-playback-pause-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        });
+        self.playpause
+            .set_tooltip_text(Some(if playing { "Pause" } else { "Play" }));
+        self.like.set_sensitive(song.is_some());
+        self.dislike.set_sensitive(song.is_some());
+        self.more.set_sensitive(song.is_some());
+        if song.is_none() {
+            self.song_title
+                .set_label(if player.loading() { "Loading…" } else { "" });
+        }
+        self.title
+            .set_subtitle(if song.is_some() && !playing { "Paused" } else { "" });
+    }
+
+    fn refresh_history(&self) {
+        self.history.remove_all();
+        for (index, song) in self.app.history().iter().enumerate() {
+            let row = adw::ActionRow::builder()
+                .title(&song.title)
+                .subtitle(&song.artist)
+                .use_markup(false)
+                .title_lines(1)
+                .subtitle_lines(1)
+                .build();
+            if song.rating != 0 {
+                let icon = if song.rating > 0 {
+                    "hermes-thumbs-up-symbolic"
+                } else {
+                    "hermes-thumbs-down-symbolic"
+                };
+                row.add_suffix(&gtk::Image::from_icon_name(icon));
+            }
+            let menu = gio::Menu::new();
+            let section = gio::Menu::new();
+            let index = (index as i32).to_variant();
+            section.append_item(&menu_item(
+                if song.rating > 0 { "Remove Like" } else { "Like" },
+                "win.history-like",
+                &index,
+            ));
+            section.append_item(&menu_item(
+                if song.rating < 0 { "Remove Dislike" } else { "Dislike" },
+                "win.history-dislike",
+                &index,
+            ));
+            menu.append_section(None, &section);
+            let section = gio::Menu::new();
+            for (text, url) in [
+                ("Song", &song.title_url),
+                ("Artist", &song.artist_url),
+                ("Album", &song.album_url),
+            ] {
+                if !url.is_empty() {
+                    section.append_item(&menu_item(
+                        &format!("Open {text} on Pandora"),
+                        "win.open-url",
+                        &url.to_variant(),
+                    ));
+                }
+            }
+            menu.append_section(None, &section);
+            row.add_suffix(
+                &gtk::MenuButton::builder()
+                    .icon_name("view-more-symbolic")
+                    .menu_model(&menu)
+                    .valign(gtk::Align::Center)
+                    .tooltip_text("Song Options")
+                    .css_classes(["flat"])
+                    .build(),
+            );
+            self.history.append(&row);
+        }
+    }
+
+    fn tick(&self) {
+        let player = &self.app.player;
+        if player.song().is_none() || player.loading() || !self.window.is_visible() {
+            return;
+        }
+        let (position, duration) = (player.position(), player.duration());
+        self.time
+            .set_label(&format!("{} / {}", clock(position), clock(duration)));
+        let fraction = match (position, duration) {
+            (Some(position), Some(duration)) => (position / duration).min(1.0),
+            _ => 0.0,
+        };
+        self.progress.set_fraction(fraction);
+    }
+}
+
+fn open(url: &str) {
+    if !url.is_empty()
+        && let Err(error) = gio::AppInfo::launch_default_for_uri(url, gio::AppLaunchContext::NONE)
+    {
+        eprintln!("hermes: cannot open {url}: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock;
+
+    #[test]
+    fn clock_reads_as_minutes_and_seconds() {
+        assert_eq!(clock(None), "-:--");
+        assert_eq!(clock(Some(0.4)), "0:00");
+        assert_eq!(clock(Some(59.9)), "0:59");
+        assert_eq!(clock(Some(605.0)), "10:05");
+    }
+}
