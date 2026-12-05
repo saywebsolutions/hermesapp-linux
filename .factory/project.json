@@ -1,0 +1,24 @@
+{
+  "image": "rust",
+  "gates": [
+    {
+      "name": "fmt",
+      "command": [
+        "sh",
+        "-c",
+        "cargo fmt --check"
+      ],
+      "timeout_seconds": 120
+    }
+  ],
+  "reviewers": [
+    "reviewer",
+    "security"
+  ],
+  "protected_paths": [
+    "rustfmt.toml",
+    "Makefile",
+    "Cargo.lock",
+    "data/org.hermesapp.Hermes.desktop"
+  ]
+}
