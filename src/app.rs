@@ -24,6 +24,25 @@ fn sign_in_error(code: Option<i64>) -> bool {
     code.is_some_and(|code| LOGIN_ERRORS.contains(&code) || code == INVALID_AUTH_TOKEN || code == INVALID_SYNC_TIME)
 }
 
+/// Pandora blocks accounts that ask for playlists too often; that error (and its generic internal
+/// error) clears on its own time, so trying again automatically would only make it worse.
+fn retries_alone(code: Option<i64>) -> bool {
+    !matches!(code, Some(0 | PLAYLIST_EXCEEDED))
+}
+
+/// The rating a song has after a press of like or dislike: the same again removes it.
+fn rating_after(rating: i64, liked: bool) -> i64 {
+    let wanted = if liked { 1 } else { -1 };
+    if rating == wanted { 0 } else { wanted }
+}
+
+/// Puts `song` first in the history, once.
+fn remember(history: &mut Vec<Song>, song: Song) {
+    history.retain(|played| played.token != song.token);
+    history.insert(0, song);
+    history.truncate(HISTORY_LIMIT);
+}
+
 /// What the whole window shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
@@ -234,9 +253,7 @@ impl App {
         self.cancel_retry();
         self.retry.set(Some(retry));
         self.failure.replace(Some(message));
-        // Pandora blocks accounts that ask for playlists too often; those errors (and its generic
-        // internal error) clear on their own time.
-        if !matches!(code, Some(0 | PLAYLIST_EXCEEDED)) {
+        if retries_alone(code) {
             let weak = Rc::downgrade(self);
             let timer = glib::timeout_add_seconds_local_once(AUTO_RETRY_SECONDS, move || {
                 if let Some(app) = weak.upgrade() {
@@ -368,7 +385,7 @@ impl App {
     /// Like or dislike; doing the same again removes the rating.
     pub fn rate(self: &Rc<Self>, song: Song, liked: bool) {
         self.emit(Event::Ratings); // undo a toggled button until Pandora confirms
-        let wanted = if liked { 1 } else { -1 };
+        let rating = rating_after(song.rating, liked);
         let Some(station) = self.pandora.station_for_id(&song.station_id) else {
             return self.toast("This song's station no longer exists.");
         };
@@ -376,12 +393,12 @@ impl App {
             return self.toast("Songs on shared stations cannot be rated.");
         }
         let current = self.player.song().is_some_and(|playing| playing.token == song.token);
-        let skip = !liked && song.rating != wanted && current;
+        let skip = rating == -1 && current;
         self.spawn(|app| async move {
-            let (done, rating) = if song.rating == wanted {
-                (app.pandora.delete_rating(&song).await, 0)
+            let done = if rating == 0 {
+                app.pandora.delete_rating(&song).await
             } else {
-                (app.pandora.rate_song(&song, liked).await, wanted)
+                app.pandora.rate_song(&song, liked).await
             };
             match done {
                 Ok(()) => app.set_rating(|rated| rated.token == song.token, rating),
@@ -432,11 +449,7 @@ impl App {
         match event {
             player::Event::Song => {
                 if let Some(song) = self.player.song() {
-                    let mut history = self.history.borrow_mut();
-                    history.retain(|played| played.token != song.token);
-                    history.insert(0, song);
-                    history.truncate(HISTORY_LIMIT);
-                    drop(history);
+                    remember(&mut self.history.borrow_mut(), song);
                     self.save_history();
                 }
                 self.emit(Event::Song);
@@ -444,5 +457,71 @@ impl App {
             player::Event::State => self.emit(Event::State),
             player::Event::Failed(message, code) => self.show_failure(message, code, Retry::Play),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pandora::{INVALID_PASSWORD, INVALID_USERNAME};
+
+    fn song(token: &str) -> Song {
+        Song {
+            token: token.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_errors_that_a_new_sign_in_can_fix_ask_for_one() {
+        for code in [
+            INVALID_USERNAME,
+            INVALID_PASSWORD,
+            INVALID_AUTH_TOKEN,
+            INVALID_SYNC_TIME,
+        ] {
+            assert!(sign_in_error(Some(code)), "{code}");
+        }
+        for code in [None, Some(0), Some(PLAYLIST_EXCEEDED)] {
+            assert!(!sign_in_error(code), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn does_not_retry_alone_what_pandora_blocks_accounts_for() {
+        assert!(!retries_alone(Some(PLAYLIST_EXCEEDED)));
+        assert!(!retries_alone(Some(0)));
+        assert!(retries_alone(None)); // the network
+        assert!(retries_alone(Some(1)));
+    }
+
+    #[test]
+    fn the_same_rating_again_removes_it() {
+        assert_eq!(rating_after(0, true), 1);
+        assert_eq!(rating_after(0, false), -1);
+        assert_eq!(rating_after(1, true), 0);
+        assert_eq!(rating_after(-1, false), 0);
+        assert_eq!(rating_after(1, false), -1);
+        assert_eq!(rating_after(-1, true), 1);
+    }
+
+    #[test]
+    fn history_has_the_newest_song_first_and_each_song_once() {
+        let mut history = vec![song("a"), song("b")];
+        remember(&mut history, song("b"));
+        remember(&mut history, song("c"));
+        let tokens: Vec<_> = history.iter().map(|song| song.token.as_str()).collect();
+        assert_eq!(tokens, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn history_keeps_the_last_songs_only() {
+        let mut history = Vec::new();
+        for number in 0..HISTORY_LIMIT + 3 {
+            remember(&mut history, song(&number.to_string()));
+        }
+        assert_eq!(history.len(), HISTORY_LIMIT);
+        assert_eq!(history[0].token, (HISTORY_LIMIT + 2).to_string());
+        assert_eq!(history[HISTORY_LIMIT - 1].token, "3");
     }
 }

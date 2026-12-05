@@ -16,6 +16,28 @@ const RETRIES_PER_SONG: u32 = 2;
 /// station.getPlaylist calls get an account blocked.
 const MAX_FAILED_SONGS: u32 = 4;
 
+/// What to do when a stream fails.
+#[derive(Debug, PartialEq)]
+enum Recovery {
+    /// The same song again, from where it was.
+    Retry,
+    /// The next song.
+    Skip,
+    /// Tell the user.
+    GiveUp,
+}
+
+/// `tries` of this song so far, and `failed_songs` in a row before this one.
+fn recovery(tries: u32, failed_songs: u32) -> Recovery {
+    if tries < RETRIES_PER_SONG {
+        Recovery::Retry
+    } else if failed_songs + 1 < MAX_FAILED_SONGS {
+        Recovery::Skip
+    } else {
+        Recovery::GiveUp
+    }
+}
+
 pub enum Event {
     /// A new song started, or playback stopped.
     Song,
@@ -353,7 +375,9 @@ impl Player {
         }
         // Retry the same song first, keeping our place in it. A stream that died while paused for
         // a long time recovers this way.
-        if self.state.borrow().tries < RETRIES_PER_SONG {
+        let (tries, failed_songs) = (self.state.borrow().tries, self.state.borrow().failed_songs);
+        let recovery = recovery(tries, failed_songs);
+        if recovery == Recovery::Retry {
             let position = self
                 .bin
                 .query_position::<gst::ClockTime>()
@@ -366,17 +390,34 @@ impl Player {
         }
         // Still failing: move on. Stream URLs expire, so after a long pause the rest of the queue
         // may fail the same way before a fresh playlist works; MAX_FAILED_SONGS allows for that.
-        let failed = {
-            let mut state = self.state.borrow_mut();
-            state.failed_songs += 1;
-            state.failed_songs
-        };
-        if failed >= MAX_FAILED_SONGS {
+        if recovery == Recovery::GiveUp {
             self.state.borrow_mut().failed_songs = 0;
             self.set_song(None);
             self.give_up(format!("Could not play audio: {message}"), None);
         } else {
+            self.state.borrow_mut().failed_songs += 1;
             self.next();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_song_is_tried_again_before_it_is_skipped() {
+        for tries in 0..RETRIES_PER_SONG {
+            assert_eq!(recovery(tries, 0), Recovery::Retry);
+        }
+        assert_eq!(recovery(RETRIES_PER_SONG, 0), Recovery::Skip);
+    }
+
+    #[test]
+    fn gives_up_when_too_many_songs_in_a_row_fail() {
+        assert_eq!(recovery(RETRIES_PER_SONG, MAX_FAILED_SONGS - 2), Recovery::Skip);
+        assert_eq!(recovery(RETRIES_PER_SONG, MAX_FAILED_SONGS - 1), Recovery::GiveUp);
+        // Even then, a song gets its tries first.
+        assert_eq!(recovery(0, MAX_FAILED_SONGS - 1), Recovery::Retry);
     }
 }
