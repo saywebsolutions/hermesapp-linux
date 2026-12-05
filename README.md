@@ -119,7 +119,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Mark shared stations in the list (#84)
 - [ ] Station editor: sort seeds and ratings by name or date
       (#266, #305, #310, #333)
-- [ ] Station editor: refuse duplicate seeds (#320, PR 324)
+- [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
 - [ ] Larger view of the album art (PR 142, PR 360)
 - [ ] Scripting: read the current song and station list, and switch

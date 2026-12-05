@@ -365,6 +365,13 @@ pub struct Entry {
     /// Empty for an artist seed.
     pub song: String,
     pub artist: String,
+    /// The token that made the seed; empty for likes and dislikes, or when Pandora leaves it out.
+    pub music_token: String,
+}
+
+/// Whether a music token is already one of these seeds. An empty token never matches.
+pub fn has_seed(seeds: &[Entry], music_token: &str) -> bool {
+    !music_token.is_empty() && seeds.iter().any(|seed| seed.music_token == music_token)
 }
 
 impl Entry {
@@ -373,6 +380,7 @@ impl Entry {
             id: text(entry, id),
             song: text(entry, "songName"),
             artist: text(entry, "artistName"),
+            music_token: text(entry, "musicToken"),
         }
     }
 }
