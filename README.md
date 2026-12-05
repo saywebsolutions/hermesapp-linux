@@ -33,7 +33,8 @@ libadwaita 1.7; older versions are untested.
 - Edit a station's seeds and remove its liked/disliked songs
 - Play, pause, skip, like, dislike, "tired of this song", volume
 - History of the last 20 songs, with ratings and links to Pandora
-- Resumes the last station on launch; pauses when the computer suspends
+- Resumes the last station on launch (or only selects it, with Play on
+  launch off in Preferences); pauses when the computer suspends
 - Desktop notifications for new songs
 - A tray (StatusNotifier) item with the current song, play/pause, skip,
   ratings and volume by scroll wheel. With a tray, closing the window keeps
@@ -89,7 +90,8 @@ Changed:
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
 - Not yet exercised: the dialogs, ratings, notifications, pause on
-  suspend, start at login, and recovery from errors.
+  suspend, start at login, Play on launch switched off, and recovery from
+  errors.
 
 ## TODO
 
@@ -104,7 +106,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 ### Parity with the macOS app
 
-- [ ] Option not to start playing on launch (#153, #353)
+- [x] Option not to start playing on launch (#153, #353)
 - [ ] Pause on screen lock or screensaver, resume on unlock
       (#135, #154, PR 141, PR 155)
 - [ ] Last.fm scrobbling: scrobble, "now playing", love liked tracks,

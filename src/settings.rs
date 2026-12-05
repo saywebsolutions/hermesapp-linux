@@ -24,6 +24,8 @@ pub struct Values {
     pub notify: bool,
     pub volume: f64,
     pub last_station: String,
+    /// Start the last station playing when Hermes opens; when off it is only selected.
+    pub play_on_launch: bool,
 }
 
 impl Default for Values {
@@ -35,6 +37,7 @@ impl Default for Values {
             notify: true,
             volume: 1.0,
             last_station: String::new(),
+            play_on_launch: true,
         }
     }
 }
@@ -55,6 +58,7 @@ impl Values {
         text("last_station", &mut values.last_station);
         values.notify = saved["notify"].as_bool().unwrap_or(values.notify);
         values.volume = saved["volume"].as_f64().unwrap_or(values.volume);
+        values.play_on_launch = saved["play_on_launch"].as_bool().unwrap_or(values.play_on_launch);
         values
     }
 }
@@ -194,13 +198,15 @@ mod tests {
             notify: false,
             volume: 0.35,
             last_station: "4242".into(),
+            play_on_launch: true,
         };
         assert_eq!(settings.get(), expected);
 
         // A change is on disk at once, in the same layout.
         settings.update(|values| values.last_station = "7".into());
         let saved = fs::read_to_string(&path).unwrap();
-        assert_eq!(saved, PYTHON_CONFIG.replace("4242", "7"));
+        let written = PYTHON_CONFIG.replace("\"4242\"\n}", "\"7\",\n  \"play_on_launch\": true\n}");
+        assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
         assert_eq!(Settings::load(path).get().last_station, "7");
     }
@@ -225,7 +231,9 @@ mod tests {
             fs::write(&path, content).unwrap();
             Settings::load(path.clone()).get()
         };
-        let values = read(r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "future": true}"#);
+        let values = read(
+            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "future": true}"#,
+        );
         let expected = Values {
             quality: "low".into(),
             ..Values::default()
@@ -234,6 +242,15 @@ mod tests {
         for garbage in ["", "not json", "[1, 2]", "null"] {
             assert_eq!(read(garbage), Values::default(), "{garbage}");
         }
+    }
+
+    #[test]
+    fn play_on_launch_is_on_by_default_and_remembered() {
+        assert!(Values::default().play_on_launch);
+        let dir = Dir::new("launch");
+        let path = dir.0.join("config.json");
+        Settings::load(path.clone()).update(|values| values.play_on_launch = false);
+        assert!(!Settings::load(path).get().play_on_launch);
     }
 
     #[test]
