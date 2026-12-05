@@ -100,6 +100,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 ### First
 
 - [ ] Use every dialog, rating and notification once with a real account.
+- [ ] Publish the binary on GitHub Releases, so nobody has to build it.
 
 ### Parity with the macOS app
 
