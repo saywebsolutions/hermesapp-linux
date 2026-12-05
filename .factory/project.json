@@ -1,0 +1,25 @@
+{
+  "image": "rust",
+  "gates": [
+    {
+      "name": "fmt",
+      "command": [
+        "cargo",
+        "fmt",
+        "--check"
+      ],
+      "timeout_seconds": 120
+    }
+  ],
+  "reviewers": [
+    "reviewer",
+    "security"
+  ],
+  "protected_paths": [
+    "rustfmt.toml",
+    "Makefile",
+    "Cargo.lock",
+    ".factory/**",
+    "LICENSE"
+  ]
+}
