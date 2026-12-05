@@ -1,0 +1,47 @@
+{
+  "image": "rust",
+  "gates": [
+    {
+      "name": "fmt",
+      "command": [
+        "cargo",
+        "fmt",
+        "--check"
+      ],
+      "timeout_seconds": 120
+    },
+    {
+      "name": "clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "name": "test",
+      "command": [
+        "cargo",
+        "test",
+        "--locked"
+      ],
+      "timeout_seconds": 1800
+    }
+  ],
+  "reviewers": [
+    "reviewer",
+    "security"
+  ],
+  "protected_paths": [
+    "rustfmt.toml",
+    "Makefile",
+    ".factory/Dockerfile",
+    "data/org.hermesapp.Hermes.desktop",
+    "LICENSE"
+  ]
+}
