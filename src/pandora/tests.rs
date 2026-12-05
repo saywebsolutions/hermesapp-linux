@@ -1,0 +1,747 @@
+//! The client against an in-process fake server.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use super::*;
+
+/// Runs a future that never waits: the fake server answers at once.
+fn run<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("the fake server never makes a call wait"),
+    }
+}
+
+/// Speaks enough of the protocol to check what the client sends.
+#[derive(Default)]
+struct FakeServer {
+    subscriber: bool,
+    /// (method, body)
+    calls: RefCell<Vec<(String, Value)>>,
+    hosts: RefCell<Vec<String>>,
+    /// method -> error code, consumed once
+    fail_next: RefCell<HashMap<&'static str, i64>>,
+    /// Every station list is answered with an expired token.
+    always_expired: bool,
+    /// method -> result
+    results: RefCell<HashMap<&'static str, Value>>,
+    network_down: bool,
+    garbage: bool,
+    sessions: Cell<u32>,
+}
+
+fn unquote(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        if *first == b'%' {
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&tail[..2]).unwrap(), 16).unwrap());
+            rest = &tail[2..];
+        } else {
+            bytes.push(if *first == b'+' { b' ' } else { *first }); // as a web server reads a query
+            rest = tail;
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+impl FakeServer {
+    fn methods(&self) -> Vec<String> {
+        self.calls.borrow().iter().map(|(method, _)| method.clone()).collect()
+    }
+
+    fn last(&self) -> (String, Value) {
+        self.calls.borrow().last().cloned().unwrap()
+    }
+
+    fn result(&self, method: &'static str, result: Value) {
+        self.results.borrow_mut().insert(method, result);
+    }
+
+    fn fail(&self, method: &'static str, code: i64) {
+        self.fail_next.borrow_mut().insert(method, code);
+    }
+
+    fn answer(&self, url: &str, body: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        if self.network_down {
+            return Err("Network is unreachable".to_string());
+        }
+        if self.garbage {
+            return Ok(b"<html>".to_vec());
+        }
+        let (address, query) = url.split_once('?').unwrap();
+        let host = address
+            .strip_prefix("https://")
+            .expect(url)
+            .strip_suffix(API_PATH)
+            .expect(url);
+        let query: HashMap<&str, String> = query
+            .split('&')
+            .map(|pair| pair.split_once('=').unwrap())
+            .map(|(k, v)| (k, unquote(v)))
+            .collect();
+        let method = query["method"].as_str();
+        let device = [&ANDROID, &DESKTOP]
+            .into_iter()
+            .find(|device| device.host == host)
+            .expect(host);
+        let request: Value = if method == "auth.partnerLogin" {
+            serde_json::from_slice(body).unwrap() // the only unencrypted call
+        } else {
+            let plain = decrypt(std::str::from_utf8(body).unwrap(), device.encrypt_key).unwrap();
+            let end = plain.iter().rposition(|byte| *byte != 0).map_or(0, |at| at + 1);
+            serde_json::from_slice(&plain[..end]).unwrap()
+        };
+        self.calls.borrow_mut().push((method.to_string(), request.clone()));
+        self.hosts.borrow_mut().push(host.to_string());
+
+        let expired = self.always_expired && method == "user.getStationList";
+        let failure = self
+            .fail_next
+            .borrow_mut()
+            .remove(method)
+            .or(expired.then_some(INVALID_AUTH_TOKEN));
+        let reply = match failure {
+            Some(code) => json!({ "stat": "fail", "code": code, "message": "x" }),
+            None => json!({ "stat": "ok", "result": self.respond(method, &request, &query, device) }),
+        };
+        Ok(reply.to_string().into_bytes())
+    }
+
+    fn respond(&self, method: &str, request: &Value, query: &HashMap<&str, String>, device: &Device) -> Value {
+        if method == "auth.partnerLogin" {
+            assert_eq!(request["username"], device.username);
+            // Encrypted with the key the client decrypts with.
+            let sync = encrypt(b"\x019\x03\x041700000000", device.decrypt_key);
+            return json!({ "partnerId": "42", "partnerAuthToken": "partner+tok/en", "syncTime": sync });
+        }
+        if method == "auth.userLogin" {
+            assert_eq!(query["auth_token"], "partner+tok/en"); // survived URL encoding
+            assert_eq!(query["partner_id"], "42");
+            assert_eq!(request["partnerAuthToken"], "partner+tok/en");
+            assert_eq!(request["password"], "secret", "tests always use the right password");
+            if let Some(canned) = self.results.borrow().get(method) {
+                return canned.clone();
+            }
+            self.sessions.set(self.sessions.get() + 1);
+            let token = format!("user-token-{}", self.sessions.get());
+            return json!({ "userId": "7", "userAuthToken": token, "isSubscriber": self.subscriber });
+        }
+        let token = format!("user-token-{}", self.sessions.get());
+        assert_eq!(request["userAuthToken"], token, "{method}");
+        assert_eq!(query["auth_token"], token, "{method}");
+        assert_eq!(query["user_id"], "7");
+        assert!(request["syncTime"].is_i64());
+        self.results.borrow().get(method).cloned().unwrap_or(json!({}))
+    }
+}
+
+impl Transport for Rc<FakeServer> {
+    async fn post(&self, url: &str, body: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+        self.answer(url, &body)
+    }
+}
+
+type Client = Pandora<Rc<FakeServer>>;
+
+fn credentials() -> Option<(String, String)> {
+    Some(("me@example.com".to_string(), "secret".to_string()))
+}
+
+/// A client that knows no password, so it cannot log in again by itself.
+fn client(server: &Rc<FakeServer>) -> Client {
+    Pandora::new(server.clone(), || None, || 0)
+}
+
+fn logged_in(server: &Rc<FakeServer>) -> Client {
+    let client = Pandora::new(server.clone(), credentials, || 0);
+    run(client.login("me@example.com", "secret")).unwrap();
+    client
+}
+
+fn server() -> Rc<FakeServer> {
+    Rc::new(FakeServer::default())
+}
+
+// -- crypto -------------------------------------------------------------------------------------
+
+#[test]
+fn known_vector() {
+    // From Schneier's Blowfish test vectors:
+    // key 1111111111111111, clear 0123456789ABCDEF, cipher 7D0CC630AFDA1EC7.
+    let clear = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    assert_eq!(encrypt(&clear, "\x11\x11\x11\x11\x11\x11\x11\x11"), "7d0cc630afda1ec7");
+}
+
+#[test]
+fn round_trip_pads_with_zeros() {
+    let encrypted = encrypt(br#"{"a":1}"#, ANDROID.encrypt_key);
+    assert_eq!(encrypted.len(), 16); // 7 bytes -> one 8 byte block, hex
+    assert_eq!(decrypt(&encrypted, ANDROID.encrypt_key).unwrap(), b"{\"a\":1}\0");
+}
+
+#[test]
+fn encrypts_as_the_python_client_did() {
+    // The output of the Python version's encrypt() for the same text and key.
+    let clear = "{\"syncTime\":1700000000,\"x\":\"café\"}";
+    let python = "d2ba357eb0653b723571d528848612ab3056d8c5ad3392daa8430ff2217781eb146c41fe5a7192f8";
+    assert_eq!(encrypt(clear.as_bytes(), DESKTOP.encrypt_key), python);
+    assert_eq!(
+        decrypt(python, DESKTOP.encrypt_key).unwrap()[..clear.len()],
+        *clear.as_bytes()
+    );
+}
+
+#[test]
+fn decrypt_refuses_what_is_not_hex_blocks() {
+    for bad in ["7d0c", "zz0cc630afda1ec7", "+d0cc630afda1ec7", "7d0cc630afda1ec7é0"] {
+        assert_eq!(decrypt(bad, ANDROID.decrypt_key), None, "{bad}");
+    }
+}
+
+// -- login --------------------------------------------------------------------------------------
+
+#[test]
+fn login_and_sync_time() {
+    let now = Rc::new(Cell::new(1000));
+    let server = server();
+    let clock = now.clone();
+    let client = Pandora::new(server.clone(), credentials, move || clock.get());
+    run(client.login("me@example.com", "secret")).unwrap();
+    assert!(client.authenticated());
+    assert!(!client.is_subscriber());
+    assert_eq!(server.methods(), ["auth.partnerLogin", "auth.userLogin"]);
+    // Server time advances with the local clock.
+    now.set(1025);
+    run(client.fetch_stations()).unwrap();
+    assert_eq!(server.last().1["syncTime"], 1700000025);
+}
+
+#[test]
+fn subscriber_logs_in_again_as_desktop_client() {
+    let server = Rc::new(FakeServer {
+        subscriber: true,
+        ..Default::default()
+    });
+    let client = logged_in(&server);
+    assert!(client.is_subscriber());
+    assert_eq!(client.device(), &DESKTOP);
+    assert_eq!(
+        *server.hosts.borrow(),
+        [ANDROID.host, ANDROID.host, DESKTOP.host, DESKTOP.host]
+    );
+    // Later calls go to the desktop host with the session of the second login.
+    run(client.fetch_stations()).unwrap();
+    assert_eq!(server.hosts.borrow().last().unwrap(), DESKTOP.host);
+}
+
+#[test]
+fn wrong_password() {
+    let server = server();
+    server.fail("auth.userLogin", INVALID_PASSWORD);
+    let client = client(&server);
+    let error = run(client.login("me@example.com", "secret")).unwrap_err();
+    assert_eq!(error.code, Some(INVALID_PASSWORD));
+    assert_eq!(error.to_string(), "Invalid password");
+    assert!(!client.authenticated());
+}
+
+#[test]
+fn a_failed_login_logs_out() {
+    let server = server();
+    let client = logged_in(&server);
+    server.fail("auth.partnerLogin", 0);
+    run(client.login("me@example.com", "secret")).unwrap_err();
+    assert!(!client.authenticated());
+}
+
+#[test]
+fn network_error() {
+    let server = Rc::new(FakeServer {
+        network_down: true,
+        ..Default::default()
+    });
+    let error = run(client(&server).login("a", "b")).unwrap_err();
+    assert_eq!(error.code, None);
+    assert_eq!(error.to_string(), "Network is unreachable");
+}
+
+#[test]
+fn garbage_response() {
+    let server = Rc::new(FakeServer {
+        garbage: true,
+        ..Default::default()
+    });
+    let error = run(client(&server).login("a", "b")).unwrap_err();
+    assert_eq!(error.to_string(), "Unreadable response from Pandora");
+}
+
+#[test]
+fn unreadable_login_answers() {
+    for result in [
+        json!({ "partnerId": "42", "partnerAuthToken": "t", "syncTime": "nothex" }),
+        json!({ "partnerId": "42", "partnerAuthToken": "t", "syncTime": encrypt(b"abcdnodigits", ANDROID.decrypt_key) }),
+        json!({ "partnerAuthToken": "t" }),
+        json!({ "partnerId": "42" }),
+    ] {
+        let reply = json!({ "stat": "ok", "result": result });
+        let client = Pandora::new(Rc::new(Canned(reply.to_string())), || None, || 0);
+        let error = run(client.login("a", "b")).unwrap_err();
+        assert_eq!(error.to_string(), "Unreadable login response from Pandora", "{result}");
+    }
+}
+
+#[test]
+fn unreadable_user_login_answers() {
+    for result in [json!({ "userId": "7" }), json!({ "userAuthToken": "t" })] {
+        let server = server();
+        server.result("auth.userLogin", result);
+        let client = client(&server);
+        let error = run(client.login("me@example.com", "secret")).unwrap_err();
+        assert_eq!(error.to_string(), "Unreadable login response from Pandora");
+        assert!(!client.authenticated());
+    }
+}
+
+/// Answers every request with the same body.
+struct Canned(String);
+
+impl Transport for Rc<Canned> {
+    async fn post(&self, _url: &str, _body: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+        Ok(self.0.clone().into_bytes())
+    }
+}
+
+#[test]
+fn errors_are_worded() {
+    let failure = |reply: Value| {
+        let client = Pandora::new(Rc::new(Canned(reply.to_string())), || None, || 0);
+        run(client.login("a", "b")).unwrap_err()
+    };
+    // A known code has this client's wording, an unknown one Pandora's.
+    assert_eq!(
+        failure(json!({ "stat": "fail", "code": 12, "message": "x" })).to_string(),
+        "Pandora is not available in this country"
+    );
+    let unknown = failure(json!({ "stat": "fail", "code": 4242, "message": "Something new" }));
+    assert_eq!(
+        (unknown.code, unknown.to_string()),
+        (Some(4242), "Something new".to_string())
+    );
+    let empty = failure(json!({ "stat": "fail", "message": "" }));
+    assert_eq!(empty.to_string(), "Unknown Pandora error");
+    let bare = failure(json!({ "stat": "fail" }));
+    assert_eq!(
+        (bare.code, bare.to_string()),
+        (None, "Unknown Pandora error".to_string())
+    );
+    assert_eq!(
+        failure(json!({ "result": {} })).to_string(),
+        "Unreadable response from Pandora"
+    );
+}
+
+// -- session ------------------------------------------------------------------------------------
+
+#[test]
+fn expired_token_is_renewed_once() {
+    for code in [INVALID_AUTH_TOKEN, INVALID_SYNC_TIME] {
+        let server = server();
+        let client = logged_in(&server);
+        server.fail("user.getStationList", code);
+        assert_eq!(run(client.fetch_stations()).unwrap(), []);
+        assert_eq!(
+            server.methods()[2..],
+            [
+                "user.getStationList",
+                "auth.partnerLogin",
+                "auth.userLogin",
+                "user.getStationList"
+            ]
+        );
+    }
+}
+
+#[test]
+fn renewal_does_not_loop() {
+    let server = Rc::new(FakeServer {
+        always_expired: true,
+        ..Default::default()
+    });
+    let client = logged_in(&server);
+    let error = run(client.fetch_stations()).unwrap_err();
+    assert_eq!(error.code, Some(INVALID_AUTH_TOKEN));
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|method| *method == "user.getStationList")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn another_failure_is_not_renewed_and_the_call_can_be_made_again() {
+    let server = server();
+    let client = logged_in(&server);
+    server.fail("user.getStationList", 0);
+    assert_eq!(
+        run(client.fetch_stations()).unwrap_err().to_string(),
+        "Internal Pandora error"
+    );
+    assert_eq!(server.methods().len(), 3);
+    assert_eq!(run(client.fetch_stations()).unwrap(), []);
+}
+
+#[test]
+fn without_credentials_reports_instead_of_sending() {
+    let server = server();
+    let error = run(client(&server).fetch_stations()).unwrap_err();
+    assert_eq!(error.code, Some(INVALID_AUTH_TOKEN));
+    assert!(server.calls.borrow().is_empty());
+}
+
+#[test]
+fn logout_forgets_the_session_and_the_stations() {
+    let (server, client) = loaded();
+    client.logout();
+    assert!(!client.authenticated());
+    assert!(client.stations().is_empty());
+    // With a password at hand the next call logs in again.
+    run(client.fetch_stations()).unwrap();
+    assert_eq!(
+        server.methods()[3..],
+        ["auth.partnerLogin", "auth.userLogin", "user.getStationList"]
+    );
+}
+
+// -- stations -----------------------------------------------------------------------------------
+
+fn loaded() -> (Rc<FakeServer>, Client) {
+    let server = server();
+    let client = logged_in(&server);
+    server.result(
+        "user.getStationList",
+        json!({ "stations": [
+            { "stationToken": "1", "stationId": "1", "stationName": "Beta", "dateCreated": { "time": 300 }, "allowRename": true },
+            { "stationToken": "2", "stationId": "2", "stationName": "QuickMix", "dateCreated": { "time": 100 }, "isQuickMix": true },
+            { "stationToken": "3", "stationId": "3", "stationName": "alpha", "dateCreated": { "time": 200 }, "isShared": true },
+            { "stationName": "no token" },
+        ]}),
+    );
+    run(client.fetch_stations()).unwrap();
+    (server, client)
+}
+
+#[test]
+fn stations_and_sorting() {
+    let (_server, client) = loaded();
+    let names = |order: &str| -> Vec<String> {
+        sort_stations(&client.stations(), order)
+            .into_iter()
+            .map(|station| station.name)
+            .collect()
+    };
+    assert_eq!(names("name-asc"), ["Shuffle", "alpha", "Beta"]);
+    assert_eq!(names("name-desc"), ["Shuffle", "Beta", "alpha"]);
+    assert_eq!(names("date-asc"), ["Shuffle", "alpha", "Beta"]);
+    assert_eq!(names("date-desc"), ["Shuffle", "Beta", "alpha"]);
+    assert!(client.station_for_id("3").unwrap().shared);
+    assert!(client.station_for_id("1").unwrap().allow_rename);
+}
+
+#[test]
+fn create_rename_remove() {
+    let (server, client) = loaded();
+    server.result(
+        "station.createStation",
+        json!({ "stationToken": "9", "stationId": "9", "stationName": "New" }),
+    );
+    let made = run(client.create_station("M123")).unwrap();
+    assert_eq!(server.last().1["musicToken"], "M123");
+    assert_eq!(client.stations().len(), 4);
+    // Creating it again returns the station we already have.
+    run(client.rename_station("9", "Newer")).unwrap();
+    assert_eq!(server.last().1["stationName"], "Newer");
+    assert_eq!(server.last().1["stationToken"], "9");
+    assert_eq!(run(client.create_station("M123")).unwrap().name, "Newer");
+    assert_eq!(client.stations().len(), 4);
+
+    run(client.remove_station(&made.token)).unwrap();
+    assert_eq!(server.last().1["stationToken"], "9");
+    assert_eq!(client.station_for_id("9"), None);
+    assert_eq!(client.stations().len(), 3);
+}
+
+#[test]
+fn a_failed_change_leaves_the_stations_as_they_were() {
+    let (server, client) = loaded();
+    server.fail("station.renameStation", 1000);
+    run(client.rename_station("1", "other")).unwrap_err();
+    server.fail("station.deleteStation", 1000);
+    run(client.remove_station("1")).unwrap_err();
+    assert_eq!(client.station_for_id("1").unwrap().name, "Beta");
+}
+
+#[test]
+fn playlist_skips_ads() {
+    let (server, client) = loaded();
+    server.result(
+        "station.getPlaylist",
+        json!({ "items": [
+            { "adToken": "ad", "trackToken": "advert" },
+            { "songName": "no token" },
+            { "trackToken": "t", "songName": "S", "artistName": "A", "albumName": "L", "stationId": "1",
+              "songRating": 1, "additionalAudioUrl": ["low", "med", "high"] },
+        ]}),
+    );
+    let songs = run(client.fetch_playlist("1")).unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(
+        (songs[0].title.as_str(), songs[0].album.as_str(), songs[0].rating),
+        ("S", "L", 1)
+    );
+    assert_eq!(server.last().1["stationToken"], "1");
+    assert_eq!(server.last().1["additionalAudioUrl"], AUDIO_FORMATS);
+}
+
+#[test]
+fn rating_and_unrating() {
+    let (server, client) = loaded();
+    let song = Song {
+        token: "t".into(),
+        title: "S".into(),
+        artist: "A".into(),
+        station_id: "1".into(),
+        ..Default::default()
+    };
+    run(client.rate_song(&song, false)).unwrap();
+    let (method, sent) = server.last();
+    assert_eq!(method, "station.addFeedback");
+    assert_eq!(
+        (&sent["trackToken"], &sent["isPositive"], &sent["stationToken"]),
+        (&json!("t"), &json!(false), &json!("1"))
+    );
+
+    server.result(
+        "station.getStation",
+        json!({ "feedback": {
+            "thumbsUp": [{ "songName": "S", "artistName": "Other", "feedbackId": "no" }],
+            "thumbsDown": [{ "songName": "S", "artistName": "A", "feedbackId": "yes" }] }}),
+    );
+    run(client.delete_rating(&song)).unwrap();
+    let (method, sent) = server.last();
+    assert_eq!(
+        (method.as_str(), &sent["feedbackId"]),
+        ("station.deleteFeedback", &json!("yes"))
+    );
+
+    // Nothing recorded on the server: nothing to delete, and no error.
+    server.result("station.getStation", json!({}));
+    run(client.delete_rating(&song)).unwrap();
+    assert_eq!(server.last().0, "station.getStation");
+}
+
+#[test]
+fn rating_a_song_of_an_unknown_station() {
+    let (server, client) = loaded();
+    let song = Song {
+        token: "t".into(),
+        station_id: "gone".into(),
+        ..Default::default()
+    };
+    run(client.rate_song(&song, true)).unwrap();
+    assert_eq!(server.last().1["isPositive"], true);
+    assert_eq!(server.last().1.get("stationToken"), None);
+    let calls = server.calls.borrow().len();
+    assert_eq!(
+        run(client.delete_rating(&song)).unwrap_err().to_string(),
+        "The song's station is unknown"
+    );
+    assert_eq!(server.calls.borrow().len(), calls);
+}
+
+#[test]
+fn failed_rating_is_reported() {
+    let (server, client) = loaded();
+    server.fail("station.addFeedback", 1000);
+    let song = Song {
+        token: "t".into(),
+        station_id: "1".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        run(client.rate_song(&song, true)).unwrap_err().to_string(),
+        "Read only mode"
+    );
+}
+
+#[test]
+fn search() {
+    let server = server();
+    let client = logged_in(&server);
+    assert_eq!(run(client.search("   ")).unwrap(), []);
+    assert!(!server.methods().contains(&"music.search".to_string()));
+    server.result(
+        "music.search",
+        json!({ "songs": [{ "songName": "S", "artistName": "A", "musicToken": "S1" }],
+                "artists": [{ "artistName": "A", "musicToken": "R1" }] }),
+    );
+    let found = run(client.search(" a ")).unwrap();
+    assert_eq!(
+        found,
+        [
+            ("A".to_string(), "R1".to_string()),
+            ("S – A".to_string(), "S1".to_string())
+        ]
+    );
+    assert_eq!(server.last().1["searchText"], "a");
+}
+
+#[test]
+fn station_info() {
+    let (server, client) = loaded();
+    server.result(
+        "station.getStation",
+        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A" }], "artists": [{ "seedId": "a", "artistName": "B" }] },
+                "feedback": { "thumbsUp": [{ "feedbackId": "u", "songName": "L", "artistName": "C" }] } }),
+    );
+    let entry = |id: &str, song: &str, artist: &str| Entry {
+        id: id.into(),
+        song: song.into(),
+        artist: artist.into(),
+    };
+    let info = run(client.fetch_station_info("1")).unwrap();
+    assert_eq!(info.seeds, [entry("s", "S", "A"), entry("a", "", "B")]);
+    assert_eq!(info.likes, [entry("u", "L", "C")]);
+    assert_eq!(info.dislikes, []);
+    assert_eq!(server.last().1["stationToken"], "1");
+}
+
+#[test]
+fn seeds_feedback_and_tired() {
+    let (server, client) = loaded();
+    server.result("station.addMusic", json!({ "seedId": "new", "artistName": "B" }));
+    let seed = run(client.add_seed("1", "M9")).unwrap();
+    assert_eq!(
+        (seed.id.as_str(), seed.song.as_str(), seed.artist.as_str()),
+        ("new", "", "B")
+    );
+    assert_eq!(server.last(), ("station.addMusic".to_string(), server.last().1));
+    assert_eq!(
+        (&server.last().1["stationToken"], &server.last().1["musicToken"]),
+        (&json!("1"), &json!("M9"))
+    );
+
+    run(client.remove_seed("new")).unwrap();
+    assert_eq!(
+        (server.last().0.as_str(), &server.last().1["seedId"]),
+        ("station.deleteMusic", &json!("new"))
+    );
+    run(client.delete_feedback("f")).unwrap();
+    assert_eq!(
+        (server.last().0.as_str(), &server.last().1["feedbackId"]),
+        ("station.deleteFeedback", &json!("f"))
+    );
+    run(client.tired_of_song("t")).unwrap();
+    assert_eq!(
+        (server.last().0.as_str(), &server.last().1["trackToken"]),
+        ("user.sleepSong", &json!("t"))
+    );
+}
+
+#[test]
+fn genre_stations() {
+    let (server, client) = loaded();
+    server.result(
+        "station.getGenreStations",
+        json!({ "categories": [{ "categoryName": "Rock", "stations": [{ "stationName": "Indie", "stationToken": "G1" }] }] }),
+    );
+    let genres = run(client.fetch_genre_stations()).unwrap();
+    assert_eq!(
+        genres,
+        [Genre {
+            name: "Rock".into(),
+            stations: vec![("Indie".into(), "G1".into())]
+        }]
+    );
+}
+
+// -- songs --------------------------------------------------------------------------------------
+
+#[test]
+fn quality_fallbacks() {
+    let song = Song::from_api(&json!({ "trackToken": "t", "additionalAudioUrl": "only" }));
+    assert_eq!(
+        (song.low_url.as_str(), song.med_url.as_str(), song.high_url.as_str()),
+        ("only", "only", "only")
+    );
+    assert_eq!(
+        Song {
+            high_url: "h".into(),
+            ..Default::default()
+        }
+        .url("low"),
+        "h"
+    );
+    assert_eq!(
+        Song {
+            low_url: "l".into(),
+            ..Default::default()
+        }
+        .url("medium"),
+        "l"
+    );
+    assert_eq!(Song::default().url("high"), "");
+}
+
+#[test]
+fn url_map_upgrades_high_quality() {
+    let song = Song::from_api(&json!({
+        "trackToken": "t",
+        "additionalAudioUrl": ["l32", "m64", "h128"],
+        "audioUrlMap": {
+            "highQuality": { "bitrate": "192", "audioUrl": "h192" },
+            "mediumQuality": { "bitrate": "64", "audioUrl": "other64" },
+        }
+    }));
+    assert_eq!(
+        (song.url("low"), song.url("medium"), song.url("high")),
+        ("l32", "m64", "h192")
+    );
+    // With no fixed formats at all, the map is all there is.
+    let song = Song::from_api(&json!({ "audioUrlMap": { "lowQuality": { "bitrate": 32, "audioUrl": "l" } } }));
+    assert_eq!((song.url("low"), song.url("high")), ("l", "l"));
+}
+
+#[test]
+fn history_round_trip_ignores_unknown_keys() {
+    let song = Song {
+        token: "t".into(),
+        title: "S".into(),
+        rating: -1,
+        play_date: 5.0,
+        ..Default::default()
+    };
+    let mut saved = serde_json::to_value(&song).unwrap();
+    assert_eq!(saved.as_object().unwrap().len(), 14);
+    saved["future"] = json!(1);
+    assert_eq!(serde_json::from_value::<Song>(saved).unwrap(), song);
+    // A song the Python version wrote, with a key missing.
+    let old: Song = serde_json::from_str(r#"{"token": "t", "rating": 1, "play_date": 1764000000.5}"#).unwrap();
+    assert_eq!((old.rating, old.play_date, old.title.as_str()), (1, 1764000000.5, ""));
+}
+
+#[test]
+fn station_without_id_uses_token() {
+    assert_eq!(
+        Station::from_api(&json!({ "stationToken": "5" })).unwrap().station_id,
+        "5"
+    );
+    assert_eq!(Station::from_api(&json!({ "stationName": "x" })), None);
+}
