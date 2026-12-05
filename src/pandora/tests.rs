@@ -603,22 +603,27 @@ fn search() {
     assert_eq!(server.last().1["searchText"], "a");
 }
 
+fn entry(id: &str, song: &str, artist: &str, music_token: &str) -> Entry {
+    Entry {
+        id: id.into(),
+        song: song.into(),
+        artist: artist.into(),
+        music_token: music_token.into(),
+    }
+}
+
 #[test]
 fn station_info() {
     let (server, client) = loaded();
     server.result(
         "station.getStation",
-        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A" }], "artists": [{ "seedId": "a", "artistName": "B" }] },
+        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A", "musicToken": "MS" }],
+                           "artists": [{ "seedId": "a", "artistName": "B", "musicToken": "MA" }] },
                 "feedback": { "thumbsUp": [{ "feedbackId": "u", "songName": "L", "artistName": "C" }] } }),
     );
-    let entry = |id: &str, song: &str, artist: &str| Entry {
-        id: id.into(),
-        song: song.into(),
-        artist: artist.into(),
-    };
     let info = run(client.fetch_station_info("1")).unwrap();
-    assert_eq!(info.seeds, [entry("s", "S", "A"), entry("a", "", "B")]);
-    assert_eq!(info.likes, [entry("u", "L", "C")]);
+    assert_eq!(info.seeds, [entry("s", "S", "A", "MS"), entry("a", "", "B", "MA")]);
+    assert_eq!(info.likes, [entry("u", "L", "C", "")]);
     assert_eq!(info.dislikes, []);
     assert_eq!(server.last().1["stationToken"], "1");
 }
@@ -626,12 +631,12 @@ fn station_info() {
 #[test]
 fn seeds_feedback_and_tired() {
     let (server, client) = loaded();
-    server.result("station.addMusic", json!({ "seedId": "new", "artistName": "B" }));
-    let seed = run(client.add_seed("1", "M9")).unwrap();
-    assert_eq!(
-        (seed.id.as_str(), seed.song.as_str(), seed.artist.as_str()),
-        ("new", "", "B")
+    server.result(
+        "station.addMusic",
+        json!({ "seedId": "new", "artistName": "B", "musicToken": "M9" }),
     );
+    let seed = run(client.add_seed("1", "M9")).unwrap();
+    assert_eq!(seed, entry("new", "", "B", "M9"));
     assert_eq!(server.last(), ("station.addMusic".to_string(), server.last().1));
     assert_eq!(
         (&server.last().1["stationToken"], &server.last().1["musicToken"]),
@@ -653,6 +658,14 @@ fn seeds_feedback_and_tired() {
         (server.last().0.as_str(), &server.last().1["trackToken"]),
         ("user.sleepSong", &json!("t"))
     );
+}
+
+#[test]
+fn has_seed_matches_token() {
+    let seeds = [entry("s", "S", "A", "MS"), entry("a", "", "B", "")];
+    assert!(has_seed(&seeds, "MS"));
+    assert!(!has_seed(&seeds, "MX"));
+    assert!(!has_seed(&seeds, ""));
 }
 
 #[test]
