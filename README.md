@@ -164,7 +164,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#266, #305, #310, #333)
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
-- [ ] Larger view of the album art (PR 142, PR 360)
+- [x] Larger view of the album art (PR 142, PR 360)
 - [ ] Scripting: read the current song and station list, and switch
       station, over D-Bus (#23, #157, #174)
 - [ ] Always on top (#105); X11 only, Wayland does not allow it
