@@ -53,6 +53,8 @@ struct Ui {
     tray_online: Cell<bool>,
     /// The volume before mute, for unmute. Not saved across restarts.
     unmuted: Cell<Option<f64>>,
+    /// The screen lock paused the music, so the unlock plays it again. Not saved across restarts.
+    paused_by_lock: Cell<bool>,
     _mpris: Rc<Mpris>,
     /// Keeps the application running while the window is hidden.
     _hold: gio::ApplicationHoldGuard,
@@ -142,6 +144,7 @@ impl Ui {
             tray: OnceCell::new(),
             tray_online: Cell::new(false),
             unmuted: Cell::new(None),
+            paused_by_lock: Cell::new(false),
             _hold: application.hold(),
         });
 
@@ -188,6 +191,7 @@ impl Ui {
         });
         ui.pause_on_suspend();
         ui.export_scripting();
+        ui.pause_on_lock();
         ui.app.start();
         Ok(ui)
     }
@@ -310,21 +314,71 @@ impl Ui {
 
     /// Pause before the computer sleeps, so music does not blare out when it wakes up.
     fn pause_on_suspend(self: &Rc<Self>) {
-        // No system bus (e.g. in a container): nothing to do.
-        let Ok(bus) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) else {
+        self.on_signal(
+            gio::BusType::System,
+            Some("org.freedesktop.login1"),
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            Some("/org/freedesktop/login1"),
+            |ui, sleeping| {
+                if sleeping {
+                    ui.app.player.pause();
+                }
+            },
+        );
+    }
+
+    /// Pause when the screen locks and play again on unlock, if switched on in Preferences. Each
+    /// desktop has its own object path, so any path matches.
+    fn pause_on_lock(self: &Rc<Self>) {
+        for interface in ["org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"] {
+            self.on_signal(
+                gio::BusType::Session,
+                None,
+                interface,
+                "ActiveChanged",
+                None,
+                |ui, locked| {
+                    let player = &ui.app.player;
+                    let enabled = ui.app.settings.get().pause_on_lock;
+                    let (set, paused_by_lock) =
+                        controls::screen_lock(locked, enabled, player.playing(), ui.paused_by_lock.get());
+                    ui.paused_by_lock.set(paused_by_lock);
+                    match set {
+                        Some(true) => player.play(),
+                        Some(false) => player.pause(),
+                        None => {}
+                    }
+                },
+            );
+        }
+    }
+
+    /// Calls `handler` with the one bool of each D-Bus signal that matches. Without the bus (e.g.
+    /// in a container) nothing happens.
+    fn on_signal(
+        self: &Rc<Self>,
+        bus: gio::BusType,
+        sender: Option<&str>,
+        interface: &str,
+        member: &str,
+        path: Option<&str>,
+        handler: fn(&Rc<Ui>, bool),
+    ) {
+        let Ok(bus) = gio::bus_get_sync(bus, gio::Cancellable::NONE) else {
             return;
         };
         let weak = Rc::downgrade(self);
         let subscription = bus.subscribe_to_signal(
-            Some("org.freedesktop.login1"),
-            Some("org.freedesktop.login1.Manager"),
-            Some("PrepareForSleep"),
-            Some("/org/freedesktop/login1"),
+            sender,
+            Some(interface),
+            Some(member),
+            path,
             None,
             gio::DBusSignalFlags::NONE,
             move |signal| {
-                if let (Some(ui), Some((true,))) = (weak.upgrade(), signal.parameters.get::<(bool,)>()) {
-                    ui.app.player.pause();
+                if let (Some(ui), Some((value,))) = (weak.upgrade(), signal.parameters.get::<(bool,)>()) {
+                    handler(&ui, value);
                 }
             },
         );

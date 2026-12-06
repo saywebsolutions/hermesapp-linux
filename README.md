@@ -56,7 +56,8 @@ libadwaita 1.7; older versions are untested.
 - History of the last 20 songs, with ratings and links to Pandora
 - Resumes the last station on launch, with the song and position it was
   at when Hermes quit (or only selects it, paused there, with Play on
-  launch off in Preferences); pauses when the computer suspends
+  launch off in Preferences); pauses when the computer suspends, and, if
+  switched on in Preferences, when the screen locks, playing again on unlock
 - Desktop notifications for new songs
 - A tray (StatusNotifier) item with the current song, play/pause, skip,
   ratings and volume by scroll wheel. With a tray, closing the window keeps
@@ -113,7 +114,6 @@ Not ported:
 
 - Last.fm scrobbling
 - Proxy settings (the system proxy configuration is used)
-- Pause on screensaver / screen lock
 - AppleScript and Growl, replaced by MPRIS, application actions, the
   `org.hermesapp.Hermes` D-Bus interface and desktop notifications
 
@@ -130,20 +130,21 @@ Changed:
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what the song notification says; what the D-Bus scripting
-  methods answer) are tested as functions. The app logic is tested with a
-  stand-in player, keyring and Pandora server: what happens to the last
-  station and the saved song at start-up, and switching station by script.
+  stations; what the song notification says; pausing on screen lock; what
+  the D-Bus scripting methods answer) are tested as functions. The app
+  logic is tested with a stand-in player, keyring and Pandora server: what
+  happens to the last station and the saved song at start-up, and switching
+  station by script.
   GStreamer, the window, the tray, MPRIS and the D-Bus wiring of the
   scripting interface have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
 - Not yet exercised: the dialogs, ratings, the shared-station mark,
-  notifications, pause on suspend, start at login, Play on launch switched
-  off, resuming the saved song and its position (or falling back to a new
-  song when its stream has expired), recovery from errors, and the D-Bus
-  scripting interface on a real bus.
+  notifications, pause on suspend, pause on screen lock, start at login,
+  Play on launch switched off, resuming the saved song and its position (or
+  falling back to a new song when its stream has expired), recovery from
+  errors, and the D-Bus scripting interface on a real bus.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -176,7 +177,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 ### Parity with the macOS app
 
 - [x] Option not to start playing on launch (#153, #353)
-- [ ] Pause on screen lock or screensaver, resume on unlock
+- [x] Pause on screen lock or screensaver, resume on unlock
       (#135, #154, PR 141, PR 155)
 - [ ] Last.fm scrobbling: scrobble, "now playing", love liked tracks,
       only-scrobble-liked option (#1, #40, #49, PR 39, PR 45)
