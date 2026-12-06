@@ -1,4 +1,5 @@
 {
+  "merge": true,
   "image": "rust",
   "gates": [
     {
