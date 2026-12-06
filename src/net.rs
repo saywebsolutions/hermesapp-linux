@@ -5,6 +5,7 @@ use gtk::glib::translate::IntoGlib;
 use gtk::{gio, glib};
 use soup::prelude::*;
 
+use crate::lyrics::Fetch;
 use crate::pandora::Transport;
 
 #[derive(Clone)]
@@ -38,10 +39,12 @@ impl Http {
             status => Err(format!("Server answered HTTP {}", status.into_glib())),
         }
     }
+}
 
-    /// The body at `url`, or `None` on any failure.
-    pub async fn get(&self, url: &str) -> Option<Vec<u8>> {
-        self.send(soup::Message::new("GET", url).ok()?).await.ok()
+impl Fetch for Http {
+    async fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.send(soup::Message::new("GET", url).map_err(|error| error.to_string())?)
+            .await
     }
 }
 
