@@ -242,6 +242,7 @@ impl Window {
                 Some(&format!("win.open-{kind}")),
             );
         }
+        section.append(Some("Copy Link to Song"), Some("win.copy-link"));
         more_menu.append_section(None, &section);
         let more = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
@@ -543,6 +544,20 @@ impl Window {
             history(Box::new(|this, song| dialogs::lyrics(&this.window, &this.http, &song))),
         );
         add(
+            "history-copy-link",
+            Some(glib::VariantTy::INT32),
+            history(Box::new(|this, song| this.copy_link(&song))),
+        );
+        add(
+            "copy-link",
+            None,
+            Box::new(|this, _| {
+                if let Some(song) = this.app.player.song() {
+                    this.copy_link(&song);
+                }
+            }),
+        );
+        add(
             "open-url",
             text,
             Box::new(|_, url| open(url.and_then(|url| url.str()).unwrap_or_default())),
@@ -619,6 +634,14 @@ impl Window {
             before.dismiss();
         }
         self.toasts.add_toast(toast);
+    }
+
+    /// Puts the song's link on the clipboard, and says so.
+    fn copy_link(&self, song: &Song) {
+        if let Some(link) = controls::link(song) {
+            self.window.clipboard().set_text(link);
+            self.app.toast("Link copied");
+        }
     }
 
     // -- signing in -----------------------------------------------------------------------------
@@ -818,6 +841,13 @@ impl Window {
         }
         self.progress.set_fraction(0.0);
         self.time.set_label("");
+        if let Some(action) = self
+            .window
+            .lookup_action("copy-link")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_enabled(song.as_ref().and_then(controls::link).is_some());
+        }
         self.load_art(song.map(|song| song.art).unwrap_or_default());
         self.refresh_ratings();
         self.refresh_state();
@@ -938,6 +968,9 @@ impl Window {
                         &url.to_variant(),
                     ));
                 }
+            }
+            if controls::link(song).is_some() {
+                section.append_item(&menu_item("Copy Link to Song", "win.history-copy-link", &index));
             }
             menu.append_section(None, &section);
             row.add_suffix(
