@@ -41,9 +41,10 @@ pub fn song_reply(song: Option<&Song>, station: Option<&Station>) -> HashMap<Str
     .collect()
 }
 
-/// The answer to `Stations`: (id, name) of each station, in the window's `order`.
-pub fn station_list(stations: &[Station], order: &str) -> Vec<(String, String)> {
-    sort_stations(stations, order)
+/// The answer to `Stations`: (id, name) of each station, in the window's `order`, with `played`
+/// as in [`sort_stations`].
+pub fn station_list(stations: &[Station], order: &str, played: &HashMap<String, i64>) -> Vec<(String, String)> {
+    sort_stations(stations, order, played)
         .into_iter()
         .map(|station| (station.station_id, station.name))
         .collect()
@@ -60,6 +61,7 @@ pub fn find_station(stations: &[Station], wanted: &str) -> Option<Station> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pandora::LAST_PLAYED;
 
     fn station(id: &str, name: &str, created: i64) -> Station {
         Station {
@@ -119,15 +121,21 @@ mod tests {
                 .map(|(id, name)| (id.to_string(), name.to_string()))
                 .collect()
         };
+        let none = HashMap::new();
         assert_eq!(
-            station_list(&stations, "name-asc"),
+            station_list(&stations, "name-asc", &none),
             pairs(&[("2", "Alpha"), ("1", "Beta")])
         );
         assert_eq!(
-            station_list(&stations, "date-asc"),
+            station_list(&stations, "date-asc", &none),
             pairs(&[("1", "Beta"), ("2", "Alpha")])
         );
-        assert!(station_list(&[], "name-asc").is_empty());
+        let played = HashMap::from([("1".to_string(), 10)]);
+        assert_eq!(
+            station_list(&stations, LAST_PLAYED, &played),
+            pairs(&[("1", "Beta"), ("2", "Alpha")])
+        );
+        assert!(station_list(&[], "name-asc", &none).is_empty());
     }
 
     #[test]

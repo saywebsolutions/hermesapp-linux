@@ -294,7 +294,11 @@ impl Ui {
                         invocation.return_value(Some(&(reply,).to_variant()));
                     }
                     "Stations" => {
-                        let list = scripting::station_list(&app.pandora.stations(), &app.settings.get().sort);
+                        let list = scripting::station_list(
+                            &app.pandora.stations(),
+                            &app.settings.get().sort,
+                            &app.last_played(),
+                        );
                         invocation.return_value(Some(&(list,).to_variant()));
                     }
                     "PlayStation" => {

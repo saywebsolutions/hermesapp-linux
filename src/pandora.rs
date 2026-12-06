@@ -7,6 +7,8 @@
 //! calls may overlap, but nothing here is `Send`.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -335,9 +337,12 @@ impl Station {
     }
 }
 
-pub const SORT_ORDERS: [&str; 4] = ["date-asc", "date-desc", "name-asc", "name-desc"];
+/// Stations by when they were last played, newest first; only for stations, see [`sort_stations`].
+pub const LAST_PLAYED: &str = "played-desc";
 
-/// Sorts in place by one of `SORT_ORDERS`; `key` gives an item's name and date.
+pub const SORT_ORDERS: [&str; 5] = ["date-asc", "date-desc", "name-asc", "name-desc", LAST_PLAYED];
+
+/// Sorts in place by one of the first four `SORT_ORDERS`; `key` gives an item's name and date.
 fn sort_in<T>(items: &mut [T], order: &str, key: impl Fn(&T) -> (&str, i64)) {
     items.sort_by(|a, b| {
         let ((a_name, a_date), (b_name, b_date)) = (key(a), key(b));
@@ -354,11 +359,19 @@ fn sort_in<T>(items: &mut [T], order: &str, key: impl Fn(&T) -> (&str, i64)) {
     });
 }
 
-/// Sorted copy; Shuffle (QuickMix) always stays on top.
-pub fn sort_stations(stations: &[Station], order: &str) -> Vec<Station> {
+/// Sorted copy; Shuffle (QuickMix) always stays on top. `played` holds when each station id was
+/// last played; with [`LAST_PLAYED`], stations never played come after the others, by name.
+pub fn sort_stations(stations: &[Station], order: &str, played: &HashMap<String, i64>) -> Vec<Station> {
     let (mut sorted, mut rest): (Vec<Station>, Vec<Station>) =
         stations.iter().cloned().partition(|station| station.is_quickmix);
-    sort_in(&mut rest, order, |station| (&station.name, station.created));
+    if order == LAST_PLAYED {
+        rest.sort_by_cached_key(|station| {
+            let time = played.get(&station.station_id).copied();
+            (Reverse(time), station.name.to_lowercase())
+        });
+    } else {
+        sort_in(&mut rest, order, |station| (&station.name, station.created));
+    }
     sorted.append(&mut rest);
     sorted
 }

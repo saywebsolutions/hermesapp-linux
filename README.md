@@ -50,7 +50,8 @@ libadwaita 1.7; older versions are untested.
 ## What it does
 
 - Sign in; the password is kept in the desktop keyring (Secret Service)
-- Stations: list, filter, sort, play, create (search or genre), rename, delete
+- Stations: list, filter, sort (by name, date created or last played),
+  play, create (search or genre), rename, delete
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song", volume
 - History of the last 20 songs, with ratings and links to Pandora
@@ -76,6 +77,8 @@ libadwaita 1.7; older versions are untested.
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
 (with its station and position) in `~/.local/state/hermes/now-playing.json`.
+When each station was last played is in
+`~/.local/state/hermes/last-played.json`.
 
 ### Scripting
 
@@ -144,7 +147,7 @@ Changed:
   Pandora server: start-up (the last station and the saved
   song), signing in and out, ratings, tired, the station actions, switching
   station by script, failures and retry (the automatic retry only as far as
-  whether it is pending), the history and the volume.
+  whether it is pending), the history, the stations last played and the volume.
   Saving and reading the Always on Top setting, and offering it only on
   X11, are tested. GStreamer, the window, the tray, MPRIS, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
@@ -220,7 +223,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
 - [ ] Choose which stations Shuffle draws from (#101, #201)
 - [ ] Stop or quit after the current song (#338)
-- [ ] Sort stations by last played (#238, #329)
+- [x] Sort stations by last played (#238, #329)
 - [ ] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
 - [ ] Seeking within a song (#163)

@@ -442,7 +442,7 @@ fn loaded() -> (Rc<FakeServer>, Client) {
 fn stations_and_sorting() {
     let (_server, client) = loaded();
     let names = |order: &str| -> Vec<String> {
-        sort_stations(&client.stations(), order)
+        sort_stations(&client.stations(), order, &HashMap::new())
             .into_iter()
             .map(|station| station.name)
             .collect()
@@ -454,6 +454,53 @@ fn stations_and_sorting() {
     assert!(client.station_for_id("3").unwrap().shared);
     assert!(!client.station_for_id("1").unwrap().shared);
     assert!(client.station_for_id("1").unwrap().allow_rename);
+}
+
+#[test]
+fn sorting_by_last_played() {
+    let station = |id: &str, name: &str, created: i64| Station {
+        token: id.to_string(),
+        station_id: id.to_string(),
+        name: name.to_string(),
+        created,
+        shared: false,
+        allow_rename: true,
+        is_quickmix: id == "q",
+    };
+    let stations = [
+        station("1", "Old", 4),
+        station("2", "beta", 3),
+        station("q", "Shuffle", 5),
+        station("3", "New", 2),
+        station("4", "Alpha", 1),
+        station("5", "Gamma", 6),
+    ];
+    // Shuffle and "beta" were never played.
+    let played = HashMap::from([("1".to_string(), 100), ("3".to_string(), 300), ("5".to_string(), 200)]);
+    let names = |order: &str, played: &HashMap<String, i64>| -> Vec<String> {
+        sort_stations(&stations, order, played)
+            .into_iter()
+            .map(|station| station.name)
+            .collect()
+    };
+    assert_eq!(
+        names(LAST_PLAYED, &played),
+        ["Shuffle", "New", "Gamma", "Old", "Alpha", "beta"]
+    );
+    // Never played at all: by name, A to Z, whatever the case.
+    assert_eq!(
+        names(LAST_PLAYED, &HashMap::new()),
+        ["Shuffle", "Alpha", "beta", "Gamma", "New", "Old"]
+    );
+    // The other orders do not look at the times.
+    assert_eq!(
+        names("date-asc", &played),
+        ["Shuffle", "Alpha", "New", "beta", "Old", "Gamma"]
+    );
+    assert_eq!(
+        names("name-desc", &played),
+        ["Shuffle", "Old", "New", "Gamma", "beta", "Alpha"]
+    );
 }
 
 #[test]

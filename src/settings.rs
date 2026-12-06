@@ -2,9 +2,11 @@
 //!
 //! Preferences live in `$XDG_CONFIG_HOME/hermes/config.json` and the song history in
 //! `$XDG_STATE_HOME/hermes/history.json`. Both are the files the Python version wrote, read as
-//! they are. The song playing when Hermes quit is in `$XDG_STATE_HOME/hermes/now-playing.json`.
+//! they are. The song playing when Hermes quit is in `$XDG_STATE_HOME/hermes/now-playing.json`,
+//! and when each station was last played in `$XDG_STATE_HOME/hermes/last-played.json`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -206,11 +208,21 @@ pub fn load_now_playing(path: &Path) -> Option<NowPlaying> {
         .filter(|saved| saved.position >= 0.0)
 }
 
+/// When each station was last played, in seconds since the epoch, by station id; empty for a
+/// missing or broken file.
+pub fn load_last_played(path: &Path) -> HashMap<String, i64> {
+    serde_json::from_value(read(path)).unwrap_or_default()
+}
+
+pub fn save_last_played(path: &Path, played: &HashMap<String, i64>) -> io::Result<()> {
+    write(path, played)
+}
+
 pub fn config_path() -> PathBuf {
     base_dir("XDG_CONFIG_HOME", ".config").join("hermes/config.json")
 }
 
-/// The folder of the history and the song playing at quit.
+/// The folder of the history, the song playing at quit and the stations last played.
 pub fn state_dir() -> PathBuf {
     base_dir("XDG_STATE_HOME", ".local/state").join("hermes")
 }
@@ -556,6 +568,21 @@ pub(crate) mod tests {
         }
         fs::write(&path, r#"{"station_id": "1", "song": {}, "position": 12}"#).unwrap();
         assert_eq!(load_now_playing(&path).map(|saved| saved.position), Some(12.0));
+    }
+
+    #[test]
+    fn last_played_round_trip() {
+        let dir = Dir::new("last-played");
+        let path = dir.0.join("hermes/last-played.json");
+        assert_eq!(load_last_played(&path), HashMap::new());
+        let played = HashMap::from([("1".to_string(), 1764000000), ("2".to_string(), 7)]);
+        save_last_played(&path, &played).unwrap();
+        assert_eq!(load_last_played(&path), played);
+
+        for broken in ["", "not json", "null", "[]", r#"{"1": "soon"}"#, r#"{"1": 1.5}"#] {
+            fs::write(&path, broken).unwrap();
+            assert_eq!(load_last_played(&path), HashMap::new(), "{broken}");
+        }
     }
 
     #[test]
