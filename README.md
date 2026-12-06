@@ -137,8 +137,11 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Make the app logic testable: let a test build an `App` with a
       stand-in player and a stand-in Pandora. Found on pull request 6: no
       test could notice its start-up code breaking.
-- [ ] By hand, once the line above is done: take `src/app.rs` off the list
-      in `.cargo/mutants.toml`. Only a person may change that file.
+- [x] Take `src/app.rs` off the list in `.cargo/mutants.toml`, so a change
+      to the app logic must come with tests that notice it breaking.
+- [ ] Tests for the rest of the app logic. Measured 2026-12-06: tests
+      notice 25 of 65 breaks in `src/app.rs`. Unnoticed: sign-in and
+      sign-out, rating, the station actions, failures and retry, history.
 - [ ] Tests for the window, dialogs, tray, media keys, keyring, network and
       player that run without a screen or sound, so those files come off
       that list too. Measured 2026-12-05: tests notice 139 of 473 breaks in
