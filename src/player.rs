@@ -54,6 +54,8 @@ pub trait Playback {
     fn listen(&self, listener: impl Fn(Event) + 'static);
     /// Switch stations, and start playing if `play`. `None` stops playback.
     fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool);
+    /// Switch to `station` with `song` at `position` seconds, playing if `play`, else paused there.
+    fn resume(self: &Rc<Self>, station: Station, song: Song, position: f64, play: bool);
     fn play(self: &Rc<Self>);
     fn pause(&self);
     /// Skip to the next song, fetching more from Pandora as needed.
@@ -308,7 +310,15 @@ impl Player {
             self.give_up(format!("Could not play audio: {message}"), None);
         } else {
             self.state.borrow_mut().failed_songs += 1;
-            self.next();
+            if self.playing() {
+                self.next();
+            } else {
+                // Paused (a saved song with Play on launch off): wait for Play to fetch another.
+                self.halt();
+                self.state.borrow_mut().loading = false;
+                self.set_song(None);
+                self.emit(Event::State);
+            }
         }
     }
 }
@@ -337,6 +347,25 @@ impl Playback for Player {
         }
         self.set_song(None);
         if playing { self.next() } else { self.emit(Event::State) }
+    }
+
+    fn resume(self: &Rc<Self>, station: Station, song: Song, position: f64, play: bool) {
+        self.halt();
+        {
+            let mut state = self.state.borrow_mut();
+            state.station = Some(station);
+            state.fetching = None;
+            state.queue.clear();
+            state.failed_songs = 0;
+            state.tries = 0;
+            state.playing = play;
+            state.loading = true;
+        }
+        self.set_song(Some(song));
+        self.start();
+        // Seeks once the stream is ready; a failure goes through on_error like any song's.
+        self.state.borrow_mut().resume_at = Some(gst::ClockTime::from_nseconds((position * 1e9) as u64));
+        self.emit(Event::State);
     }
 
     fn play(self: &Rc<Self>) {

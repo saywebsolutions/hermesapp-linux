@@ -2,13 +2,13 @@
 //!
 //! Preferences live in `$XDG_CONFIG_HOME/hermes/config.json` and the song history in
 //! `$XDG_STATE_HOME/hermes/history.json`. Both are the files the Python version wrote, read as
-//! they are.
+//! they are. The song playing when Hermes quit is in `$XDG_STATE_HOME/hermes/now-playing.json`.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pandora::Song;
@@ -111,12 +111,35 @@ pub fn save_history(path: &Path, songs: &[Song]) -> io::Result<()> {
     write(path, &songs)
 }
 
+/// The song playing when Hermes quit, where it was in it, and on which station.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NowPlaying {
+    /// The station played, not the song's own: a QuickMix song names the station it came from.
+    pub station_id: String,
+    pub song: Song,
+    /// Seconds into the song.
+    pub position: f64,
+}
+
+/// `None` leaves `null`, which reads back as nothing saved.
+pub fn save_now_playing(path: &Path, now_playing: Option<&NowPlaying>) -> io::Result<()> {
+    write(path, &now_playing)
+}
+
+/// What [`save_now_playing`] saved; `None` for anything unusable.
+pub fn load_now_playing(path: &Path) -> Option<NowPlaying> {
+    serde_json::from_value::<NowPlaying>(read(path))
+        .ok()
+        .filter(|saved| saved.position >= 0.0)
+}
+
 pub fn config_path() -> PathBuf {
     base_dir("XDG_CONFIG_HOME", ".config").join("hermes/config.json")
 }
 
-pub fn history_path() -> PathBuf {
-    base_dir("XDG_STATE_HOME", ".local/state").join("hermes/history.json")
+/// The folder of the history and the song playing at quit.
+pub fn state_dir() -> PathBuf {
+    base_dir("XDG_STATE_HOME", ".local/state").join("hermes")
 }
 
 /// An XDG base directory: the variable when it holds an absolute path, else its default under the
@@ -287,6 +310,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn now_playing_round_trip() {
+        let dir = Dir::new("now-playing");
+        let path = dir.0.join("hermes/now-playing.json");
+        assert_eq!(load_now_playing(&path), None);
+        let saved = NowPlaying {
+            station_id: "42".into(),
+            song: Song {
+                token: "a".into(),
+                med_url: "https://example.com/a".into(),
+                ..Default::default()
+            },
+            position: 61.5,
+        };
+        save_now_playing(&path, Some(&saved)).unwrap();
+        assert_eq!(load_now_playing(&path), Some(saved.clone()));
+        let start = NowPlaying { position: 0.0, ..saved };
+        save_now_playing(&path, Some(&start)).unwrap();
+        assert_eq!(load_now_playing(&path), Some(start));
+
+        // Saving nothing leaves nothing usable.
+        save_now_playing(&path, None).unwrap();
+        assert_eq!(load_now_playing(&path), None);
+    }
+
+    #[test]
+    fn unusable_now_playing_is_nothing_saved() {
+        let dir = Dir::new("now-playing-bad");
+        let path = dir.0.join("now-playing.json");
+        for content in [
+            "",
+            "not json",
+            "null",
+            "[]",
+            r#"{"station_id": "1", "song": {}, "position": "12"}"#,
+            r#"{"station_id": "1", "song": 7, "position": 12}"#,
+            r#"{"station_id": 1, "song": {}, "position": 12}"#,
+            r#"{"song": {}, "position": 12}"#,
+            r#"{"station_id": "1", "song": {}, "position": -1}"#,
+        ] {
+            fs::write(&path, content).unwrap();
+            assert_eq!(load_now_playing(&path), None, "{content}");
+        }
+        fs::write(&path, r#"{"station_id": "1", "song": {}, "position": 12}"#).unwrap();
+        assert_eq!(load_now_playing(&path).map(|saved| saved.position), Some(12.0));
+    }
+
+    #[test]
     fn base_directories() {
         let home = || Some(PathBuf::from("/home/me"));
         assert_eq!(pick_dir(None, home(), ".config"), PathBuf::from("/home/me/.config"));
@@ -297,6 +367,6 @@ pub(crate) mod tests {
             PathBuf::from("/home/me/.local/state")
         );
         assert!(config_path().ends_with("hermes/config.json"));
-        assert!(history_path().ends_with("hermes/history.json"));
+        assert!(state_dir().ends_with("hermes"));
     }
 }

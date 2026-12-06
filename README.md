@@ -54,7 +54,8 @@ libadwaita 1.7; older versions are untested.
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song", volume
 - History of the last 20 songs, with ratings and links to Pandora
-- Resumes the last station on launch (or only selects it, with Play on
+- Resumes the last station on launch, with the song and position it was
+  at when Hermes quit (or only selects it, paused there, with Play on
   launch off in Preferences); pauses when the computer suspends
 - Desktop notifications for new songs
 - A tray (StatusNotifier) item with the current song, play/pause, skip,
@@ -65,7 +66,8 @@ libadwaita 1.7; older versions are untested.
 - MPRIS: media keys, desktop media controls, `playerctl`
 
 Settings are in `~/.config/hermes/config.json`, history in
-`~/.local/state/hermes/history.json`.
+`~/.local/state/hermes/history.json`, and the song playing when Hermes quit
+(with its station and position) in `~/.local/state/hermes/now-playing.json`.
 
 ### Scripting
 
@@ -92,7 +94,6 @@ Not ported:
 - Last.fm scrobbling
 - Proxy settings (the system proxy configuration is used)
 - Pause on screensaver / screen lock
-- Resuming mid-song after a restart (the station resumes with a new song)
 - AppleScript and Growl, replaced by MPRIS, application actions and
   desktop notifications
 
@@ -111,16 +112,17 @@ Changed:
   up; what a rating does; the history; volume steps, mute and moving between
   stations; what the song notification says) are tested as functions. The
   app logic is tested with a stand-in player, keyring and Pandora server:
-  start-up, signing in and out, ratings, tired, the station actions,
-  failures and retry (the automatic retry only as far as whether it is
-  pending), the history and the volume. GStreamer, the window, the tray and
-  MPRIS have no automated tests.
+  start-up (the last station and the saved song), signing in and out,
+  ratings, tired, the station actions, failures and retry (the automatic
+  retry only as far as whether it is pending), the history and the volume.
+  GStreamer, the window, the tray and MPRIS have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
 - Not yet exercised: the dialogs, ratings, the shared-station mark,
   notifications, pause on suspend, start at login, Play on launch switched
-  off, and recovery from errors.
+  off, resuming the saved song and its position (or falling back to a new
+  song when its stream has expired), and recovery from errors.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -159,7 +161,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       only-scrobble-liked option (#1, #40, #49, PR 39, PR 45)
 - [ ] Proxy preferences: HTTP and SOCKS, optionally for audio too
       (#48, #94, #192, PR 290)
-- [ ] Resume the same song and position after a restart
+- [x] Resume the same song and position after a restart
 - [x] Notifications: Skip button, show whether the song is liked
       (#86, PR 93, PR 273)
 - [x] Keyboard: volume up/down/mute shortcuts, move between stations
@@ -169,7 +171,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#266, #305, #310, #333)
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
-- [ ] Larger view of the album art (PR 142, PR 360)
+- [x] Larger view of the album art (PR 142, PR 360)
 - [ ] Scripting: read the current song and station list, and switch
       station, over D-Bus (#23, #157, #174)
 - [ ] Always on top (#105); X11 only, Wayland does not allow it

@@ -1,10 +1,10 @@
-//! Dialogs: search, station editor, preferences and small prompts.
+//! Dialogs: search, station editor, preferences, the album art and small prompts.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 
 use crate::app::{App, Event};
 use crate::pandora::{Entry, SORT_ORDERS, Station, StationInfo, has_seed, sort_entries};
@@ -504,6 +504,30 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
     page.add(&stations);
     page.add(&system);
     dialog.add(&page);
+    dialog.present(Some(parent));
+}
+
+/// The album art, as large as the window allows. A click anywhere or Escape closes it.
+pub fn art(parent: &impl IsA<gtk::Widget>, art: &gdk::Paintable) {
+    let picture = gtk::Picture::builder()
+        .paintable(art)
+        .content_fit(gtk::ContentFit::Contain)
+        .can_shrink(true)
+        .build();
+    let dialog = adw::Dialog::builder()
+        .title("Album Art")
+        .content_width(art.intrinsic_width())
+        .content_height(art.intrinsic_height())
+        .child(&picture)
+        .build();
+    let click = gtk::GestureClick::new();
+    let weak = dialog.downgrade();
+    click.connect_released(move |_, _, _, _| {
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close();
+        }
+    });
+    picture.add_controller(click);
     dialog.present(Some(parent));
 }
 

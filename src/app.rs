@@ -15,7 +15,7 @@ use crate::pandora::{
     Station, Transport, system_clock,
 };
 use crate::player::{self, Playback, Player};
-use crate::settings::{self, Settings};
+use crate::settings::{self, NowPlaying, Settings};
 
 const HISTORY_LIMIT: usize = 20;
 const AUTO_RETRY_SECONDS: u32 = 20;
@@ -50,14 +50,30 @@ enum Launch {
     Play(Station),
     /// Made the current station, waiting for Play.
     Select(Station),
+    /// The song playing when Hermes quit, at `position` seconds; paused there unless `play`.
+    Resume {
+        station: Station,
+        song: Box<Song>,
+        position: f64,
+        play: bool,
+    },
     Nothing,
 }
 
-fn launch(last: Option<Station>, play_on_launch: bool) -> Launch {
-    match last {
-        Some(station) if play_on_launch => Launch::Play(station),
-        Some(station) => Launch::Select(station),
-        None => Launch::Nothing,
+/// The saved song carries on only on the station it was saved with, and only if it has a stream.
+fn launch(last: Option<Station>, play_on_launch: bool, saved: Option<NowPlaying>, quality: &str) -> Launch {
+    let Some(station) = last else { return Launch::Nothing };
+    match saved {
+        Some(saved) if saved.station_id == station.station_id && !saved.song.url(quality).is_empty() => {
+            Launch::Resume {
+                station,
+                song: Box::new(saved.song),
+                position: saved.position,
+                play: play_on_launch,
+            }
+        }
+        _ if play_on_launch => Launch::Play(station),
+        _ => Launch::Select(station),
     }
 }
 
@@ -104,6 +120,7 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     /// Kept in memory in case there is no keyring.
     password: Rc<RefCell<Option<String>>>,
     history_path: PathBuf,
+    now_playing_path: PathBuf,
     history: RefCell<Vec<Song>>,
     /// The genre stations, fetched once.
     pub genres: RefCell<Option<Vec<Genre>>>,
@@ -118,11 +135,12 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
 }
 
 impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
-    /// `player` makes the player once Pandora and the settings exist.
+    /// `player` makes the player once Pandora and the settings exist. `state_dir` holds the
+    /// history and the song playing at quit.
     pub fn new(
         settings: Settings,
         transport: T,
-        history_path: PathBuf,
+        state_dir: PathBuf,
         keyring: Box<dyn Keyring>,
         player: impl FnOnce(Rc<Pandora<T>>, Rc<Settings>) -> Result<Rc<P>, String>,
     ) -> Result<Rc<Self>, String> {
@@ -142,6 +160,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         let pandora = Rc::new(Pandora::new(transport, credentials, system_clock));
         let player = player(pandora.clone(), settings.clone())?;
         player.set_volume(settings.get().volume);
+        let history_path = state_dir.join("history.json");
         let app = Rc::new(App {
             settings,
             pandora,
@@ -150,6 +169,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             password,
             history: RefCell::new(settings::load_history(&history_path)),
             history_path,
+            now_playing_path: state_dir.join("now-playing.json"),
             genres: RefCell::default(),
             screen: RefCell::new(Screen::Loading),
             failure: RefCell::default(),
@@ -327,9 +347,21 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                     // it was asked for.
                     if !app.started.replace(true) {
                         let values = app.settings.get();
-                        match launch(app.pandora.station_for_id(&values.last_station), values.play_on_launch) {
+                        let last = app.pandora.station_for_id(&values.last_station);
+                        let saved = settings::load_now_playing(&app.now_playing_path);
+                        match launch(last, values.play_on_launch, saved, &values.quality) {
                             Launch::Play(station) => app.play(station),
                             Launch::Select(station) => app.player.set_station(Some(station), false),
+                            Launch::Resume {
+                                station,
+                                song,
+                                position,
+                                play,
+                            } => {
+                                app.cancel_retry();
+                                app.player.resume(station, *song, position, play);
+                                app.emit(Event::Screen);
+                            }
                             Launch::Nothing => {}
                         }
                     }
@@ -477,6 +509,23 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         }
     }
 
+    /// Saves the current song at `position` seconds, or that there is none, for the next launch.
+    /// Like the history, a failure is only reported on standard error.
+    pub fn save_now_playing(&self, position: f64) {
+        let now_playing = self
+            .player
+            .station()
+            .zip(self.player.song())
+            .map(|(station, song)| NowPlaying {
+                station_id: station.station_id,
+                song,
+                position,
+            });
+        if let Err(error) = settings::save_now_playing(&self.now_playing_path, now_playing.as_ref()) {
+            eprintln!("hermes: cannot save the song playing: {error}");
+        }
+    }
+
     fn on_player(self: &Rc<Self>, event: player::Event) {
         match event {
             player::Event::Song => {
@@ -520,12 +569,60 @@ mod tests {
         }
     }
 
+    /// A song saved at 42 seconds on `station_id`, with a stream only in high quality.
+    fn saved(station_id: &str) -> NowPlaying {
+        NowPlaying {
+            station_id: station_id.to_string(),
+            song: Song {
+                high_url: "https://example.com/s".to_string(),
+                ..song("s")
+            },
+            position: 42.0,
+        }
+    }
+
     #[test]
     fn launch_plays_or_selects_the_last_station() {
-        assert_eq!(launch(None, true), Launch::Nothing);
-        assert_eq!(launch(None, false), Launch::Nothing);
-        assert_eq!(launch(Some(station("a")), true), Launch::Play(station("a")));
-        assert_eq!(launch(Some(station("a")), false), Launch::Select(station("a")));
+        assert_eq!(launch(None, true, None, "high"), Launch::Nothing);
+        assert_eq!(launch(None, false, None, "high"), Launch::Nothing);
+        assert_eq!(
+            launch(Some(station("a")), true, None, "high"),
+            Launch::Play(station("a"))
+        );
+        assert_eq!(
+            launch(Some(station("a")), false, None, "high"),
+            Launch::Select(station("a"))
+        );
+    }
+
+    #[test]
+    fn launch_resumes_the_saved_song_on_its_station_only() {
+        for play in [true, false] {
+            let resume = Launch::Resume {
+                station: station("a"),
+                song: Box::new(saved("a").song),
+                position: 42.0,
+                play,
+            };
+            assert_eq!(launch(Some(station("a")), play, Some(saved("a")), "high"), resume);
+        }
+        // Another station, or none.
+        assert_eq!(
+            launch(Some(station("a")), true, Some(saved("b")), "high"),
+            Launch::Play(station("a"))
+        );
+        assert_eq!(
+            launch(Some(station("a")), false, Some(saved("b")), "high"),
+            Launch::Select(station("a"))
+        );
+        assert_eq!(launch(None, true, Some(saved("a")), "high"), Launch::Nothing);
+        // A song without a stream.
+        let mut silent = saved("a");
+        silent.song.high_url.clear();
+        assert_eq!(
+            launch(Some(station("a")), true, Some(silent), "high"),
+            Launch::Play(station("a"))
+        );
     }
 
     #[test]
@@ -588,6 +685,8 @@ mod tests {
     enum Call {
         /// A station token and whether to play it.
         SetStation(Option<String>, bool),
+        /// Station token, song token, position and whether to play.
+        Resume(String, String, f64, bool),
         Play,
         Pause,
         Next,
@@ -630,6 +729,12 @@ mod tests {
             let token = station.as_ref().map(|station| station.token.clone());
             self.call(Call::SetStation(token, play));
             self.station.replace(station);
+        }
+        fn resume(self: &Rc<Self>, station: Station, song: Song, position: f64, play: bool) {
+            let call = Call::Resume(station.token.clone(), song.token.clone(), position, play);
+            self.call(call);
+            self.station.replace(Some(station));
+            self.song.replace(Some(song));
         }
         fn play(self: &Rc<Self>) {
             self.call(Call::Play);
@@ -789,7 +894,7 @@ mod tests {
         let app = App::new(
             settings,
             server.clone(),
-            history_path.clone(),
+            dir.0.clone(),
             Box::new(keyring.clone()),
             |_, _| Ok(Rc::new(FakePlayer::default())),
         )
@@ -808,15 +913,24 @@ mod tests {
         fixture.context.with_thread_default(|| test(&fixture)).unwrap();
     }
 
-    /// Opens the app with `last_station` saved and Play on launch `play_on_launch`, lets it sign
-    /// in with the saved password and load the stations, then runs `test`.
-    fn launched(name: &str, last_station: &str, play_on_launch: bool, test: impl FnOnce(&Fixture)) {
+    /// Opens the app with `last_station`, Play on launch `play_on_launch` and the song playing at
+    /// quit `saved`, lets it sign in with the saved password and load the stations, then runs
+    /// `test`.
+    fn launched(
+        name: &str,
+        last_station: &str,
+        play_on_launch: bool,
+        saved: Option<NowPlaying>,
+        test: impl FnOnce(&Fixture),
+    ) {
         let values = |values: &mut settings::Values| {
             values.username = USERNAME.to_string();
             values.last_station = last_station.to_string();
             values.play_on_launch = play_on_launch;
+            values.quality = "high".to_string();
         };
         opened(name, FakeKeyring::with_password(), values, |fixture| {
+            settings::save_now_playing(&fixture.app.now_playing_path, saved.as_ref()).unwrap();
             fixture.app.start();
             fixture.settle();
             test(fixture);
@@ -849,7 +963,7 @@ mod tests {
 
     #[test]
     fn plays_the_last_station_on_launch() {
-        launched("play-on-launch", "1", true, |f| {
+        launched("play-on-launch", "1", true, None, |f| {
             assert!(f.app.pandora.authenticated());
             assert_eq!(
                 *f.player().calls.borrow(),
@@ -862,7 +976,7 @@ mod tests {
 
     #[test]
     fn only_selects_the_last_station_with_play_on_launch_off() {
-        launched("select-on-launch", "1", false, |f| {
+        launched("select-on-launch", "1", false, None, |f| {
             assert_eq!(
                 *f.player().calls.borrow(),
                 [Call::SetStation(Some("1".to_string()), false)]
@@ -874,7 +988,7 @@ mod tests {
     #[test]
     fn an_unknown_or_no_last_station_is_left_alone() {
         for (name, last_station) in [("unknown-station", "9"), ("no-station", "")] {
-            launched(name, last_station, true, |f| {
+            launched(name, last_station, true, None, |f| {
                 assert!(f.app.pandora.authenticated());
                 assert!(f.player().calls.borrow().is_empty(), "{last_station:?}");
                 assert_eq!(f.app.screen(), Screen::Main);
@@ -885,7 +999,7 @@ mod tests {
     #[test]
     fn the_last_station_is_resumed_once_per_launch() {
         for play_on_launch in [true, false] {
-            launched("resumed-once", "1", play_on_launch, |f| {
+            launched("resumed-once", "1", play_on_launch, None, |f| {
                 let calls = f.player().calls.borrow().len();
                 f.app.load_stations();
                 f.settle();
@@ -893,6 +1007,48 @@ mod tests {
                 assert_eq!(f.player().calls.borrow().len(), calls, "{play_on_launch}");
             });
         }
+    }
+
+    #[test]
+    fn resumes_the_saved_song_on_launch() {
+        for play_on_launch in [true, false] {
+            launched("resume-song", "1", play_on_launch, Some(saved("1")), |f| {
+                assert_eq!(
+                    *f.player().calls.borrow(),
+                    [Call::Resume("1".to_string(), "s".to_string(), 42.0, play_on_launch)]
+                );
+                assert_eq!(f.app.screen(), Screen::Main);
+            });
+        }
+    }
+
+    #[test]
+    fn a_song_saved_on_another_station_is_not_resumed() {
+        launched("resume-other", "1", true, Some(saved("2")), |f| {
+            assert_eq!(
+                *f.player().calls.borrow(),
+                [Call::SetStation(Some("1".to_string()), true), Call::Play]
+            );
+        });
+    }
+
+    #[test]
+    fn saves_the_song_playing_or_that_there_is_none() {
+        launched("save-now-playing", "", true, None, |f| {
+            let path = f.app.now_playing_path.clone();
+            f.app.save_now_playing(12.5);
+            assert!(path.exists());
+            assert_eq!(settings::load_now_playing(&path), None);
+
+            f.app.player.resume(station("1"), saved("1").song, 0.0, true);
+            f.app.save_now_playing(12.5);
+            let expected = NowPlaying {
+                station_id: "1".to_string(),
+                position: 12.5,
+                ..saved("1")
+            };
+            assert_eq!(settings::load_now_playing(&path), Some(expected));
+        });
     }
 
     #[test]
@@ -972,7 +1128,7 @@ mod tests {
 
     #[test]
     fn signing_out_forgets_the_password_and_the_session() {
-        launched("sign-out", "1", true, |f| {
+        launched("sign-out", "1", true, None, |f| {
             f.forget();
             f.app.sign_out();
             assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
@@ -996,7 +1152,7 @@ mod tests {
 
     #[test]
     fn liking_sends_a_like_and_marks_the_song_and_its_history() {
-        launched("like", "1", true, |f| {
+        launched("like", "1", true, None, |f| {
             f.player().sing(rated("old", "1", 0));
             f.player().sing(rated("t", "1", 0));
             f.forget();
@@ -1029,7 +1185,7 @@ mod tests {
 
     #[test]
     fn disliking_the_current_song_skips_it() {
-        launched("dislike", "1", true, |f| {
+        launched("dislike", "1", true, None, |f| {
             f.player().sing(rated("t", "1", 0));
             f.forget();
             f.app.dislike();
@@ -1049,7 +1205,7 @@ mod tests {
 
     #[test]
     fn disliking_a_song_from_the_history_does_not_skip() {
-        launched("dislike-history", "1", true, |f| {
+        launched("dislike-history", "1", true, None, |f| {
             f.player().sing(rated("old", "1", 0));
             f.player().sing(rated("t", "1", 0));
             f.forget();
@@ -1067,7 +1223,7 @@ mod tests {
             ("3", "Songs on shared stations cannot be rated."),
             ("9", "This song's station no longer exists."),
         ] {
-            launched("rate-refused", "1", true, |f| {
+            launched("rate-refused", "1", true, None, |f| {
                 f.player().sing(rated("t", station, 0));
                 f.forget();
                 f.app.like();
@@ -1080,7 +1236,7 @@ mod tests {
 
     #[test]
     fn a_failed_rating_is_told_and_changes_nothing() {
-        launched("rate-failed", "1", true, |f| {
+        launched("rate-failed", "1", true, None, |f| {
             f.player().sing(rated("t", "1", 0));
             f.server.fail("station.addFeedback", 1000);
             f.forget();
@@ -1094,7 +1250,7 @@ mod tests {
 
     #[test]
     fn tired_shelves_the_song_and_moves_on() {
-        launched("tired", "1", true, |f| {
+        launched("tired", "1", true, None, |f| {
             f.forget();
             f.app.tired(); // nothing playing
             f.settle();
@@ -1114,7 +1270,7 @@ mod tests {
 
     #[test]
     fn a_new_station_plays() {
-        launched("create", "", true, |f| {
+        launched("create", "", true, None, |f| {
             f.server.result(
                 "station.createStation",
                 json!({ "stationToken": "4", "stationId": "4", "stationName": "New" }),
@@ -1133,7 +1289,7 @@ mod tests {
 
     #[test]
     fn renaming_sends_the_new_name() {
-        launched("rename", "1", true, |f| {
+        launched("rename", "1", true, None, |f| {
             f.forget();
             f.app.rename_station(station("2"), "Gamma".to_string());
             f.settle();
@@ -1148,7 +1304,7 @@ mod tests {
 
     #[test]
     fn deleting_the_playing_station_stops_it() {
-        launched("delete-playing", "1", true, |f| {
+        launched("delete-playing", "1", true, None, |f| {
             f.forget();
             f.app.delete_station(station("1"));
             f.settle();
@@ -1161,7 +1317,7 @@ mod tests {
 
     #[test]
     fn deleting_another_station_leaves_the_playing_one_alone() {
-        launched("delete-other", "1", true, |f| {
+        launched("delete-other", "1", true, None, |f| {
             f.forget();
             f.app.delete_station(station("2"));
             f.settle();
@@ -1176,7 +1332,7 @@ mod tests {
 
     #[test]
     fn a_failed_action_asks_to_sign_in_again_only_when_that_helps() {
-        launched("action-sign-in", "1", true, |f| {
+        launched("action-sign-in", "1", true, None, |f| {
             f.server.fail("station.renameStation", INVALID_USERNAME);
             f.forget();
             f.app.rename_station(station("1"), "Gamma".to_string());
@@ -1185,7 +1341,7 @@ mod tests {
             assert_eq!(f.app.screen(), Screen::Login(Some("Invalid username".to_string())));
             assert!(f.toasts().is_empty());
         });
-        launched("action-toast", "1", true, |f| {
+        launched("action-toast", "1", true, None, |f| {
             f.server.fail("station.renameStation", 1006);
             f.forget();
             f.app.rename_station(station("1"), "Gamma".to_string());
@@ -1228,7 +1384,7 @@ mod tests {
 
     #[test]
     fn a_player_failure_is_retried_with_play() {
-        launched("player-failed", "1", true, |f| {
+        launched("player-failed", "1", true, None, |f| {
             f.player().tell(player::Event::Failed(
                 "Stream failed".to_string(),
                 Some(PLAYLIST_EXCEEDED),
@@ -1248,7 +1404,7 @@ mod tests {
     #[test]
     fn playing_or_signing_out_drops_the_pending_retry() {
         let _turn = retry_timer_turn();
-        launched("retry-play", "1", true, |f| {
+        launched("retry-play", "1", true, None, |f| {
             f.player()
                 .tell(player::Event::Failed("Stream failed".to_string(), None));
             assert!(retry_pending(&f.app));
@@ -1256,7 +1412,7 @@ mod tests {
             assert!(!retry_pending(&f.app));
             assert_eq!(f.app.failure(), None);
         });
-        launched("retry-sign-out", "1", true, |f| {
+        launched("retry-sign-out", "1", true, None, |f| {
             f.player()
                 .tell(player::Event::Failed("Stream failed".to_string(), None));
             f.app.sign_out();
@@ -1267,7 +1423,7 @@ mod tests {
 
     #[test]
     fn a_player_failure_that_needs_a_sign_in_shows_the_form() {
-        launched("player-sign-in", "1", true, |f| {
+        launched("player-sign-in", "1", true, None, |f| {
             f.player().tell(player::Event::Failed(
                 "Invalid username".to_string(),
                 Some(INVALID_USERNAME),
@@ -1281,7 +1437,7 @@ mod tests {
 
     #[test]
     fn each_new_song_goes_first_in_the_saved_history() {
-        launched("history", "1", true, |f| {
+        launched("history", "1", true, None, |f| {
             f.player().sing(rated("a", "1", 0));
             f.player().sing(rated("b", "1", 1));
             let tokens: Vec<_> = f.app.history().into_iter().map(|song| song.token).collect();
@@ -1297,7 +1453,7 @@ mod tests {
 
     #[test]
     fn a_rating_removed_in_the_editor_is_forgotten_on_its_songs_only() {
-        launched("feedback-deleted", "1", true, |f| {
+        launched("feedback-deleted", "1", true, None, |f| {
             let other_title = Song {
                 title: "Other".to_string(),
                 ..rated("title", "1", 1)
@@ -1327,7 +1483,7 @@ mod tests {
 
     #[test]
     fn the_volume_is_the_players_and_is_kept() {
-        launched("volume", "1", true, |f| {
+        launched("volume", "1", true, None, |f| {
             f.app.set_volume(0.5);
             assert_eq!(f.player().volume(), 0.5);
             assert_eq!(f.app.settings.get().volume, 0.5);
