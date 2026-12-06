@@ -45,6 +45,35 @@ fn remember(history: &mut Vec<Song>, song: Song) {
     history.truncate(HISTORY_LIMIT);
 }
 
+/// What to do when the current song ends, in place of playing the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum After {
+    Stop,
+    Quit,
+}
+
+/// What follows the end of a song.
+#[derive(Debug, PartialEq)]
+enum End {
+    Next,
+    Pause,
+    Quit,
+}
+
+/// What follows the end of a song with `after` chosen.
+fn at_end(after: Option<After>) -> End {
+    match after {
+        None => End::Next,
+        Some(After::Stop) => End::Pause,
+        Some(After::Quit) => End::Quit,
+    }
+}
+
+/// The choice once `chosen` is chosen: choosing the one in place takes it back.
+fn choose(current: Option<After>, chosen: After) -> Option<After> {
+    if current == Some(chosen) { None } else { Some(chosen) }
+}
+
 /// What happens to the last station when Hermes opens.
 #[derive(Debug, PartialEq)]
 enum Launch {
@@ -109,6 +138,10 @@ pub enum Event {
     Volume,
     /// Something to tell the user in passing.
     Toast(String),
+    /// What happens after this song changed.
+    After,
+    /// The song ended with Quit chosen: Hermes quits.
+    Quit,
 }
 
 /// The player and the way to Pandora are type parameters so that tests can use stand-ins; the
@@ -132,6 +165,8 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     retry_timer: RefCell<Option<glib::SourceId>>,
     /// The last station was resumed, which happens once per launch.
     started: Cell<bool>,
+    /// What happens when this song ends; any other song clears it.
+    after: Cell<Option<After>>,
     listeners: RefCell<Vec<Rc<dyn Fn(&Event)>>>,
 }
 
@@ -177,6 +212,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             retry: Cell::default(),
             retry_timer: RefCell::default(),
             started: Cell::default(),
+            after: Cell::default(),
             listeners: RefCell::default(),
         });
         let weak = Rc::downgrade(&app);
@@ -216,6 +252,10 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
 
     pub fn history(&self) -> Vec<Song> {
         self.history.borrow().clone()
+    }
+
+    pub fn after(&self) -> Option<After> {
+        self.after.get()
     }
 
     fn show(&self, screen: Screen) {
@@ -455,6 +495,17 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         self.player.next();
     }
 
+    /// Stop or quit when this song ends; choosing the same again takes it back.
+    pub fn choose_after(&self, chosen: After) {
+        self.set_after(choose(self.after.get(), chosen));
+    }
+
+    fn set_after(&self, after: Option<After>) {
+        if self.after.replace(after) != after {
+            self.emit(Event::After);
+        }
+    }
+
     /// Like or dislike; doing the same again removes the rating.
     pub fn rate(self: &Rc<Self>, song: Song, liked: bool) {
         self.emit(Event::Ratings); // undo a toggled button until Pandora confirms
@@ -538,6 +589,8 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     fn on_player(self: &Rc<Self>, event: player::Event) {
         match event {
             player::Event::Song => {
+                // A song that did not end was skipped; the choice was for it.
+                self.set_after(None);
                 if let Some(song) = self.player.song() {
                     remember(&mut self.history.borrow_mut(), song);
                     self.save_history();
@@ -545,6 +598,15 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                 self.emit(Event::Song);
             }
             player::Event::State => self.emit(Event::State),
+            player::Event::Ended => {
+                let end = at_end(self.after.get());
+                self.set_after(None);
+                match end {
+                    End::Next => self.player.next(),
+                    End::Pause => self.player.pause(),
+                    End::Quit => self.emit(Event::Quit),
+                }
+            }
             player::Event::Failed(message, code) => self.show_failure(message, code, Retry::Play),
         }
     }
@@ -665,6 +727,22 @@ mod tests {
         assert_eq!(rating_after(-1, false), 0);
         assert_eq!(rating_after(1, false), -1);
         assert_eq!(rating_after(-1, true), 1);
+    }
+
+    #[test]
+    fn the_end_of_a_song_plays_the_next_or_does_what_was_chosen() {
+        assert_eq!(at_end(None), End::Next);
+        assert_eq!(at_end(Some(After::Stop)), End::Pause);
+        assert_eq!(at_end(Some(After::Quit)), End::Quit);
+    }
+
+    #[test]
+    fn choosing_again_takes_it_back_and_the_other_replaces_it() {
+        assert_eq!(choose(None, After::Stop), Some(After::Stop));
+        assert_eq!(choose(Some(After::Stop), After::Stop), None);
+        assert_eq!(choose(Some(After::Quit), After::Quit), None);
+        assert_eq!(choose(Some(After::Stop), After::Quit), Some(After::Quit));
+        assert_eq!(choose(Some(After::Quit), After::Stop), Some(After::Stop));
     }
 
     #[test]
@@ -1529,5 +1607,63 @@ mod tests {
             f.app.set_volume(-1.0);
             assert_eq!(f.app.settings.get().volume, 0.0);
         });
+    }
+
+    // after this song
+
+    #[test]
+    fn a_chosen_stop_or_quit_is_told_and_can_be_taken_back() {
+        launched("after-choose", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.choose_after(After::Stop);
+            assert_eq!(f.app.after(), Some(After::Stop));
+            assert!(f.emitted(Event::After));
+            f.app.choose_after(After::Quit);
+            assert_eq!(f.app.after(), Some(After::Quit));
+            f.app.choose_after(After::Quit);
+            assert_eq!(f.app.after(), None);
+            f.forget();
+            f.player().sing(rated("u", "1", 0));
+            assert!(!f.emitted(Event::After)); // nothing changed
+        });
+    }
+
+    #[test]
+    fn a_song_that_starts_without_the_last_ending_clears_the_choice() {
+        // Next, tired, a dislike and a failed song bring another song; a station change, none.
+        for next in [Some(rated("u", "1", 0)), None] {
+            launched("after-skip", "1", true, None, |f| {
+                f.player().sing(rated("t", "1", 0));
+                f.app.choose_after(After::Stop);
+                f.forget();
+                f.player().song.replace(next.clone());
+                f.player().tell(player::Event::Song);
+                assert_eq!(f.app.after(), None);
+                assert!(f.emitted(Event::After));
+            });
+        }
+    }
+
+    #[test]
+    fn a_song_that_ends_plays_the_next_or_stops_or_quits_once() {
+        for (after, call, quits) in [
+            (None, Some(Call::Next), false),
+            (Some(After::Stop), Some(Call::Pause), false),
+            (Some(After::Quit), None, true),
+        ] {
+            launched("after-end", "1", true, None, |f| {
+                f.player().sing(rated("t", "1", 0));
+                if let Some(after) = after {
+                    f.app.choose_after(after);
+                }
+                f.forget();
+                f.player().tell(player::Event::Ended);
+                assert_eq!(f.player().calls.borrow().first(), call.as_ref());
+                assert_eq!(f.emitted(Event::Quit), quits);
+                assert_eq!(f.app.after(), None);
+                assert_eq!(f.emitted(Event::After), after.is_some());
+            });
+        }
     }
 }
