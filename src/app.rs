@@ -15,7 +15,7 @@ use crate::pandora::{
     Station, Transport, system_clock,
 };
 use crate::player::{self, Playback, Player};
-use crate::settings::{self, Settings};
+use crate::settings::{self, NowPlaying, Settings};
 
 const HISTORY_LIMIT: usize = 20;
 const AUTO_RETRY_SECONDS: u32 = 20;
@@ -50,14 +50,30 @@ enum Launch {
     Play(Station),
     /// Made the current station, waiting for Play.
     Select(Station),
+    /// The song playing when Hermes quit, at `position` seconds; paused there unless `play`.
+    Resume {
+        station: Station,
+        song: Box<Song>,
+        position: f64,
+        play: bool,
+    },
     Nothing,
 }
 
-fn launch(last: Option<Station>, play_on_launch: bool) -> Launch {
-    match last {
-        Some(station) if play_on_launch => Launch::Play(station),
-        Some(station) => Launch::Select(station),
-        None => Launch::Nothing,
+/// The saved song carries on only on the station it was saved with, and only if it has a stream.
+fn launch(last: Option<Station>, play_on_launch: bool, saved: Option<NowPlaying>, quality: &str) -> Launch {
+    let Some(station) = last else { return Launch::Nothing };
+    match saved {
+        Some(saved) if saved.station_id == station.station_id && !saved.song.url(quality).is_empty() => {
+            Launch::Resume {
+                station,
+                song: Box::new(saved.song),
+                position: saved.position,
+                play: play_on_launch,
+            }
+        }
+        _ if play_on_launch => Launch::Play(station),
+        _ => Launch::Select(station),
     }
 }
 
@@ -104,6 +120,7 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     /// Kept in memory in case there is no keyring.
     password: Rc<RefCell<Option<String>>>,
     history_path: PathBuf,
+    now_playing_path: PathBuf,
     history: RefCell<Vec<Song>>,
     /// The genre stations, fetched once.
     pub genres: RefCell<Option<Vec<Genre>>>,
@@ -118,11 +135,12 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
 }
 
 impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
-    /// `player` makes the player once Pandora and the settings exist.
+    /// `player` makes the player once Pandora and the settings exist. `state_dir` holds the
+    /// history and the song playing at quit.
     pub fn new(
         settings: Settings,
         transport: T,
-        history_path: PathBuf,
+        state_dir: PathBuf,
         keyring: Box<dyn Keyring>,
         player: impl FnOnce(Rc<Pandora<T>>, Rc<Settings>) -> Result<Rc<P>, String>,
     ) -> Result<Rc<Self>, String> {
@@ -142,6 +160,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         let pandora = Rc::new(Pandora::new(transport, credentials, system_clock));
         let player = player(pandora.clone(), settings.clone())?;
         player.set_volume(settings.get().volume);
+        let history_path = state_dir.join("history.json");
         let app = Rc::new(App {
             settings,
             pandora,
@@ -150,6 +169,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             password,
             history: RefCell::new(settings::load_history(&history_path)),
             history_path,
+            now_playing_path: state_dir.join("now-playing.json"),
             genres: RefCell::default(),
             screen: RefCell::new(Screen::Loading),
             failure: RefCell::default(),
@@ -327,9 +347,21 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                     // it was asked for.
                     if !app.started.replace(true) {
                         let values = app.settings.get();
-                        match launch(app.pandora.station_for_id(&values.last_station), values.play_on_launch) {
+                        let last = app.pandora.station_for_id(&values.last_station);
+                        let saved = settings::load_now_playing(&app.now_playing_path);
+                        match launch(last, values.play_on_launch, saved, &values.quality) {
                             Launch::Play(station) => app.play(station),
                             Launch::Select(station) => app.player.set_station(Some(station), false),
+                            Launch::Resume {
+                                station,
+                                song,
+                                position,
+                                play,
+                            } => {
+                                app.cancel_retry();
+                                app.player.resume(station, *song, position, play);
+                                app.emit(Event::Screen);
+                            }
                             Launch::Nothing => {}
                         }
                     }
@@ -477,6 +509,23 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         }
     }
 
+    /// Saves the current song at `position` seconds, or that there is none, for the next launch.
+    /// Like the history, a failure is only reported on standard error.
+    pub fn save_now_playing(&self, position: f64) {
+        let now_playing = self
+            .player
+            .station()
+            .zip(self.player.song())
+            .map(|(station, song)| NowPlaying {
+                station_id: station.station_id,
+                song,
+                position,
+            });
+        if let Err(error) = settings::save_now_playing(&self.now_playing_path, now_playing.as_ref()) {
+            eprintln!("hermes: cannot save the song playing: {error}");
+        }
+    }
+
     fn on_player(self: &Rc<Self>, event: player::Event) {
         match event {
             player::Event::Song => {
@@ -520,12 +569,60 @@ mod tests {
         }
     }
 
+    /// A song saved at 42 seconds on `station_id`, with a stream only in high quality.
+    fn saved(station_id: &str) -> NowPlaying {
+        NowPlaying {
+            station_id: station_id.to_string(),
+            song: Song {
+                high_url: "https://example.com/s".to_string(),
+                ..song("s")
+            },
+            position: 42.0,
+        }
+    }
+
     #[test]
     fn launch_plays_or_selects_the_last_station() {
-        assert_eq!(launch(None, true), Launch::Nothing);
-        assert_eq!(launch(None, false), Launch::Nothing);
-        assert_eq!(launch(Some(station("a")), true), Launch::Play(station("a")));
-        assert_eq!(launch(Some(station("a")), false), Launch::Select(station("a")));
+        assert_eq!(launch(None, true, None, "high"), Launch::Nothing);
+        assert_eq!(launch(None, false, None, "high"), Launch::Nothing);
+        assert_eq!(
+            launch(Some(station("a")), true, None, "high"),
+            Launch::Play(station("a"))
+        );
+        assert_eq!(
+            launch(Some(station("a")), false, None, "high"),
+            Launch::Select(station("a"))
+        );
+    }
+
+    #[test]
+    fn launch_resumes_the_saved_song_on_its_station_only() {
+        for play in [true, false] {
+            let resume = Launch::Resume {
+                station: station("a"),
+                song: Box::new(saved("a").song),
+                position: 42.0,
+                play,
+            };
+            assert_eq!(launch(Some(station("a")), play, Some(saved("a")), "high"), resume);
+        }
+        // Another station, or none.
+        assert_eq!(
+            launch(Some(station("a")), true, Some(saved("b")), "high"),
+            Launch::Play(station("a"))
+        );
+        assert_eq!(
+            launch(Some(station("a")), false, Some(saved("b")), "high"),
+            Launch::Select(station("a"))
+        );
+        assert_eq!(launch(None, true, Some(saved("a")), "high"), Launch::Nothing);
+        // A song without a stream.
+        let mut silent = saved("a");
+        silent.song.high_url.clear();
+        assert_eq!(
+            launch(Some(station("a")), true, Some(silent), "high"),
+            Launch::Play(station("a"))
+        );
     }
 
     #[test]
@@ -587,6 +684,8 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Call {
         SetStation(Option<String>, bool),
+        /// Station token, song token, position and whether to play.
+        Resume(String, String, f64, bool),
         Play,
     }
 
@@ -594,6 +693,7 @@ mod tests {
     struct FakePlayer {
         calls: RefCell<Vec<Call>>,
         station: RefCell<Option<Station>>,
+        song: RefCell<Option<Song>>,
         volume: Cell<f64>,
     }
 
@@ -603,6 +703,12 @@ mod tests {
             let token = station.as_ref().map(|station| station.token.clone());
             self.calls.borrow_mut().push(Call::SetStation(token, play));
             self.station.replace(station);
+        }
+        fn resume(self: &Rc<Self>, station: Station, song: Song, position: f64, play: bool) {
+            let call = Call::Resume(station.token.clone(), song.token.clone(), position, play);
+            self.calls.borrow_mut().push(call);
+            self.station.replace(Some(station));
+            self.song.replace(Some(song));
         }
         fn play(self: &Rc<Self>) {
             self.calls.borrow_mut().push(Call::Play);
@@ -615,7 +721,7 @@ mod tests {
             self.station.borrow().clone()
         }
         fn song(&self) -> Option<Song> {
-            None
+            self.song.borrow().clone()
         }
         fn set_rating(&self, _token: &str, _rating: i64) {}
         fn volume(&self) -> f64 {
@@ -643,24 +749,32 @@ mod tests {
 
     type TestApp = App<FakePlayer, Rc<FakeServer>>;
 
-    /// Opens the app with `last_station` saved and Play on launch `play_on_launch`, lets it sign
-    /// in and load the stations, then runs `test` with the app and a way to let it work again.
-    /// The app runs on a main loop of its own, with files in a folder of its own.
-    fn launched(name: &str, last_station: &str, play_on_launch: bool, test: impl FnOnce(&Rc<TestApp>, &dyn Fn())) {
+    /// Opens the app with `last_station`, Play on launch `play_on_launch` and the song playing at
+    /// quit `saved`, lets it sign in and load the stations, then runs `test` with the app and a
+    /// way to let it work again. The app runs on a main loop of its own, with files in a folder
+    /// of its own.
+    fn launched(
+        name: &str,
+        last_station: &str,
+        play_on_launch: bool,
+        saved: Option<NowPlaying>,
+        test: impl FnOnce(&Rc<TestApp>, &dyn Fn()),
+    ) {
         let dir = Dir::new(name);
+        settings::save_now_playing(&dir.0.join("now-playing.json"), saved.as_ref()).unwrap();
         let settings = Settings::load(dir.0.join("config.json"));
         settings.update(|values| {
             values.username = "me@example.com".to_string();
             values.last_station = last_station.to_string();
             values.play_on_launch = play_on_launch;
+            values.quality = "high".to_string();
         });
         let server = server();
         server.result(
             "user.getStationList",
             json!({ "stations": [{ "stationToken": "1", "stationId": "1", "stationName": "Beta" }] }),
         );
-        let history = dir.0.join("history.json");
-        let app = App::new(settings, server, history, Box::new(FakeKeyring), |_, _| {
+        let app = App::new(settings, server, dir.0.clone(), Box::new(FakeKeyring), |_, _| {
             Ok(Rc::new(FakePlayer::default()))
         })
         .unwrap();
@@ -677,7 +791,7 @@ mod tests {
 
     #[test]
     fn plays_the_last_station_on_launch() {
-        launched("play-on-launch", "1", true, |app, _| {
+        launched("play-on-launch", "1", true, None, |app, _| {
             assert!(app.pandora.authenticated());
             assert_eq!(
                 *app.player.calls.borrow(),
@@ -689,7 +803,7 @@ mod tests {
 
     #[test]
     fn only_selects_the_last_station_with_play_on_launch_off() {
-        launched("select-on-launch", "1", false, |app, _| {
+        launched("select-on-launch", "1", false, None, |app, _| {
             assert_eq!(
                 *app.player.calls.borrow(),
                 [Call::SetStation(Some("1".to_string()), false)]
@@ -701,7 +815,7 @@ mod tests {
     #[test]
     fn an_unknown_or_no_last_station_is_left_alone() {
         for (name, last_station) in [("unknown-station", "9"), ("no-station", "")] {
-            launched(name, last_station, true, |app, _| {
+            launched(name, last_station, true, None, |app, _| {
                 assert!(app.pandora.authenticated());
                 assert!(app.player.calls.borrow().is_empty(), "{last_station:?}");
                 assert_eq!(app.screen(), Screen::Main);
@@ -712,7 +826,7 @@ mod tests {
     #[test]
     fn the_last_station_is_resumed_once_per_launch() {
         for play_on_launch in [true, false] {
-            launched("resumed-once", "1", play_on_launch, |app, settle| {
+            launched("resumed-once", "1", play_on_launch, None, |app, settle| {
                 let calls = app.player.calls.borrow().len();
                 app.load_stations();
                 settle();
@@ -720,5 +834,47 @@ mod tests {
                 assert_eq!(app.player.calls.borrow().len(), calls, "{play_on_launch}");
             });
         }
+    }
+
+    #[test]
+    fn resumes_the_saved_song_on_launch() {
+        for play_on_launch in [true, false] {
+            launched("resume-song", "1", play_on_launch, Some(saved("1")), |app, _| {
+                assert_eq!(
+                    *app.player.calls.borrow(),
+                    [Call::Resume("1".to_string(), "s".to_string(), 42.0, play_on_launch)]
+                );
+                assert_eq!(app.screen(), Screen::Main);
+            });
+        }
+    }
+
+    #[test]
+    fn a_song_saved_on_another_station_is_not_resumed() {
+        launched("resume-other", "1", true, Some(saved("2")), |app, _| {
+            assert_eq!(
+                *app.player.calls.borrow(),
+                [Call::SetStation(Some("1".to_string()), true), Call::Play]
+            );
+        });
+    }
+
+    #[test]
+    fn saves_the_song_playing_or_that_there_is_none() {
+        launched("save-now-playing", "", true, None, |app, _| {
+            let path = app.now_playing_path.clone();
+            app.save_now_playing(12.5);
+            assert!(path.exists());
+            assert_eq!(settings::load_now_playing(&path), None);
+
+            app.player.resume(station("1"), saved("1").song, 0.0, true);
+            app.save_now_playing(12.5);
+            let expected = NowPlaying {
+                station_id: "1".to_string(),
+                position: 12.5,
+                ..saved("1")
+            };
+            assert_eq!(settings::load_now_playing(&path), Some(expected));
+        });
     }
 }
