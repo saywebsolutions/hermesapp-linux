@@ -148,7 +148,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Proxy preferences: HTTP and SOCKS, optionally for audio too
       (#48, #94, #192, PR 290)
 - [ ] Resume the same song and position after a restart
-- [ ] Notifications: Skip button, show whether the song is liked
+- [x] Notifications: Skip button, show whether the song is liked
       (#86, PR 93, PR 273)
 - [ ] Keyboard: volume up/down/mute shortcuts, move between stations
       (#138, PR 29, PR 30, PR 139)

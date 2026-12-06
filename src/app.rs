@@ -43,6 +43,15 @@ fn remember(history: &mut Vec<Song>, song: Song) {
     history.truncate(HISTORY_LIMIT);
 }
 
+/// The title and body of the notification for a new song.
+pub fn notification(song: &Song) -> (String, String) {
+    let mut body = format!("{} — {}", song.artist, song.album);
+    if song.rating == 1 {
+        body.push_str(" · Liked");
+    }
+    (song.title.clone(), body)
+}
+
 /// What happens to the last station when Hermes opens.
 #[derive(Debug, PartialEq)]
 enum Launch {
@@ -511,6 +520,23 @@ mod tests {
         assert_eq!(launch(None, false), Launch::Nothing);
         assert_eq!(launch(Some(station("a")), true), Launch::Play(station("a")));
         assert_eq!(launch(Some(station("a")), false), Launch::Select(station("a")));
+    }
+
+    #[test]
+    fn the_notification_says_when_the_song_is_liked() {
+        let text = |rating| {
+            notification(&Song {
+                title: "Song".to_string(),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                rating,
+                ..Default::default()
+            })
+        };
+        let title = "Song".to_string();
+        assert_eq!(text(1), (title.clone(), "Artist — Album · Liked".to_string()));
+        assert_eq!(text(0), (title.clone(), "Artist — Album".to_string()));
+        assert_eq!(text(-1), (title, "Artist — Album".to_string()));
     }
 
     #[test]
