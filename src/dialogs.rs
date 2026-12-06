@@ -1,16 +1,33 @@
 //! Dialogs: search, station editor, preferences and small prompts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::app::{App, Event};
-use crate::pandora::{Entry, SORT_ORDERS, Station, has_seed};
+use crate::pandora::{Entry, SORT_ORDERS, Station, StationInfo, has_seed, sort_entries};
 use crate::{APP_ID, autostart};
 
 const QUALITIES: [&str; 3] = ["high", "medium", "low"];
+/// The labels of `SORT_ORDERS`, in the same order.
+const SORT_LABELS: [&str; 4] = [
+    "Date Created, Oldest First",
+    "Date Created, Newest First",
+    "Name, A to Z",
+    "Name, Z to A",
+];
+
+fn combo(title: &str, subtitle: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
+    let row = adw::ComboRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .model(&gtk::StringList::new(labels))
+        .build();
+    row.set_selected(selected as u32);
+    row
+}
 
 pub fn confirm(
     parent: &impl IsA<gtk::Widget>,
@@ -224,8 +241,13 @@ struct Editor {
     likes: adw::PreferencesGroup,
     dislikes: adw::PreferencesGroup,
     status: adw::PreferencesGroup,
-    /// The station's seeds as they are now: loaded, plus added, minus removed.
-    current: RefCell<Vec<Entry>>,
+    sort: adw::PreferencesGroup,
+    /// The station's seeds and ratings as they are now: loaded, plus added, minus removed.
+    info: RefCell<StationInfo>,
+    /// The index in `SORT_ORDERS` the rows are shown in; not saved.
+    order: Cell<usize>,
+    /// The rows shown, to take away when they are built again.
+    rows: RefCell<Vec<(Kind, adw::ActionRow)>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -233,6 +255,15 @@ enum Kind {
     Seed,
     Like,
     Dislike,
+}
+
+/// The list of the station's entries that rows of this kind show.
+fn entries(info: &mut StationInfo, kind: Kind) -> &mut Vec<Entry> {
+    match kind {
+        Kind::Seed => &mut info.seeds,
+        Kind::Like => &mut info.likes,
+        Kind::Dislike => &mut info.dislikes,
+    }
 }
 
 pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station) {
@@ -248,6 +279,9 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
         .header_suffix(&add)
         .visible(false)
         .build();
+    let order = combo("Sort By", "", &SORT_LABELS, 0);
+    let sort = adw::PreferencesGroup::builder().visible(false).build();
+    sort.add(&order);
     let editor = Rc::new(Editor {
         app: app.clone(),
         station: station.clone(),
@@ -266,10 +300,19 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
             .visible(false)
             .build(),
         status: adw::PreferencesGroup::builder().title("Loading…").build(),
-        current: RefCell::default(),
+        sort,
+        info: RefCell::default(),
+        order: Cell::new(0),
+        rows: RefCell::default(),
     });
     let page = adw::PreferencesPage::new();
-    for group in [&editor.status, &editor.seeds, &editor.likes, &editor.dislikes] {
+    for group in [
+        &editor.status,
+        &editor.sort,
+        &editor.seeds,
+        &editor.likes,
+        &editor.dislikes,
+    ] {
         page.add(group);
     }
     editor.dialog.add(&page);
@@ -282,22 +325,18 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
         });
     });
     let this = editor.clone();
+    order.connect_selected_notify(move |row| {
+        this.order.set(row.selected() as usize);
+        this.rebuild();
+    });
+    let this = editor.clone();
     glib::spawn_future_local(async move {
         match this.app.pandora.fetch_station_info(&this.station.token).await {
             Ok(info) => {
                 this.status.set_visible(false);
-                this.seeds.set_visible(true);
-                this.current.replace(info.seeds.clone());
-                for (kind, entries) in [
-                    (Kind::Seed, info.seeds),
-                    (Kind::Like, info.likes),
-                    (Kind::Dislike, info.dislikes),
-                ] {
-                    this.group(kind).set_visible(kind == Kind::Seed || !entries.is_empty());
-                    for entry in entries {
-                        this.add_row(kind, entry);
-                    }
-                }
+                this.sort.set_visible(true);
+                this.info.replace(info);
+                this.rebuild();
             }
             Err(error) => this.status.set_title(&glib::markup_escape_text(&error.to_string())),
         }
@@ -314,6 +353,22 @@ impl Editor {
         }
     }
 
+    /// Shows the seeds and ratings again, in the chosen order.
+    fn rebuild(self: &Rc<Self>) {
+        for (kind, row) in self.rows.take() {
+            self.group(kind).remove(&row);
+        }
+        let order = SORT_ORDERS[self.order.get()];
+        let mut info = self.info.borrow_mut();
+        for kind in [Kind::Seed, Kind::Like, Kind::Dislike] {
+            let sorted = sort_entries(entries(&mut info, kind), order);
+            self.group(kind).set_visible(kind == Kind::Seed || !sorted.is_empty());
+            for entry in sorted {
+                self.add_row(kind, entry);
+            }
+        }
+    }
+
     fn error(&self, error: &crate::pandora::Error) {
         self.dialog
             .add_toast(adw::Toast::new(&glib::markup_escape_text(&error.to_string())));
@@ -321,13 +376,9 @@ impl Editor {
 
     /// A row for a seed or a rating: song and artist, or artist, with a button that removes it.
     fn add_row(self: &Rc<Self>, kind: Kind, entry: Entry) {
-        let (title, subtitle) = if entry.song.is_empty() {
-            (&entry.artist, "")
-        } else {
-            (&entry.song, entry.artist.as_str())
-        };
+        let subtitle = if entry.song.is_empty() { "" } else { &entry.artist };
         let row = adw::ActionRow::builder()
-            .title(title)
+            .title(entry.title())
             .subtitle(subtitle)
             .use_markup(false)
             .build();
@@ -343,11 +394,12 @@ impl Editor {
             .build();
         row.add_suffix(&button);
         self.group(kind).add(&row);
+        self.rows.borrow_mut().push((kind, row.clone()));
 
         let this = self.clone();
         button.connect_clicked(move |button| {
             button.set_sensitive(false);
-            let (this, entry, row, button) = (this.clone(), entry.clone(), row.clone(), button.clone());
+            let (this, entry, button) = (this.clone(), entry.clone(), button.clone());
             glib::spawn_future_local(async move {
                 let removed = match kind {
                     Kind::Seed => this.app.pandora.remove_seed(&entry.id).await,
@@ -355,12 +407,11 @@ impl Editor {
                 };
                 match removed {
                     Ok(()) => {
-                        this.group(kind).remove(&row);
-                        if kind == Kind::Seed {
-                            this.current.borrow_mut().retain(|seed| seed.id != entry.id);
-                        } else {
+                        entries(&mut this.info.borrow_mut(), kind).retain(|kept| kept.id != entry.id);
+                        if kind != Kind::Seed {
                             this.app.feedback_deleted(&this.station, &entry);
                         }
+                        this.rebuild();
                     }
                     Err(error) => {
                         button.set_sensitive(true);
@@ -372,15 +423,15 @@ impl Editor {
     }
 
     fn add_seed(self: &Rc<Self>, music_token: String) {
-        if has_seed(&self.current.borrow(), &music_token) {
+        if has_seed(&self.info.borrow().seeds, &music_token) {
             return self.dialog.add_toast(adw::Toast::new("Already a seed of this station"));
         }
         let this = self.clone();
         glib::spawn_future_local(async move {
             match this.app.pandora.add_seed(&this.station.token, &music_token).await {
                 Ok(seed) => {
-                    this.current.borrow_mut().push(seed.clone());
-                    this.add_row(Kind::Seed, seed);
+                    this.info.borrow_mut().seeds.push(seed);
+                    this.rebuild();
                 }
                 Err(error) => this.error(&error),
             }
@@ -390,15 +441,6 @@ impl Editor {
 
 pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
     let values = app.settings.get();
-    let combo = |title: &str, subtitle: &str, labels: &[&str], selected: usize| {
-        let row = adw::ComboRow::builder()
-            .title(title)
-            .subtitle(subtitle)
-            .model(&gtk::StringList::new(labels))
-            .build();
-        row.set_selected(selected as u32);
-        row
-    };
     let position = |values: &[&str], current: &str| values.iter().position(|value| *value == current).unwrap_or(0);
 
     let playback = adw::PreferencesGroup::builder().title("Playback").build();
@@ -431,17 +473,7 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
     playback.add(&launch);
 
     let stations = adw::PreferencesGroup::builder().title("Stations").build();
-    let sort = combo(
-        "Sort By",
-        "",
-        &[
-            "Date Created, Oldest First",
-            "Date Created, Newest First",
-            "Name, A to Z",
-            "Name, Z to A",
-        ],
-        position(&SORT_ORDERS, &values.sort),
-    );
+    let sort = combo("Sort By", "", &SORT_LABELS, position(&SORT_ORDERS, &values.sort));
     let this = app.clone();
     sort.connect_selected_notify(move |row| {
         this.settings

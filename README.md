@@ -51,7 +51,7 @@ libadwaita 1.7; older versions are untested.
 
 - Sign in; the password is kept in the desktop keyring (Secret Service)
 - Stations: list, filter, sort, play, create (search or genre), rename, delete
-- Edit a station's seeds and remove its liked/disliked songs
+- Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song", volume
 - History of the last 20 songs, with ratings and links to Pandora
 - Resumes the last station on launch (or only selects it, with Play on
@@ -153,7 +153,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Keyboard: volume up/down/mute shortcuts, move between stations
       (#138, PR 29, PR 30, PR 139)
 - [ ] Mark shared stations in the list (#84)
-- [ ] Station editor: sort seeds and ratings by name or date
+- [x] Station editor: sort seeds and ratings by name or date
       (#266, #305, #310, #333)
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
