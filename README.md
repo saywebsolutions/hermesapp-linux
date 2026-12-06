@@ -77,10 +77,13 @@ action:
     gapplication action org.hermesapp.Hermes tired
 
 Actions: `playpause`, `play`, `pause`, `next`, `like`, `dislike`, `tired`,
+`volume-up`, `volume-down`, `mute`, `next-station`, `previous-station`,
 `new-station`, `preferences`, `sign-out`, `about`, `show`, `quit`.
 
 Shortcuts: Ctrl+Space play/pause, Ctrl+Right next, Ctrl+L like, Ctrl+D
-dislike, Ctrl+T tired, Ctrl+N new station, Ctrl+, preferences, Ctrl+Q quit.
+dislike, Ctrl+T tired, Ctrl+Up volume up, Ctrl+Down volume down, Ctrl+M
+mute, Ctrl+Page Down next station, Ctrl+Page Up previous station, Ctrl+N
+new station, Ctrl+, preferences, Ctrl+Q quit.
 
 ## Differences from the macOS app
 
@@ -105,7 +108,8 @@ Changed:
 - `make test` runs the API client against an in-process fake server, and
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
-  up; what a rating does; the history) are tested as functions. GStreamer,
+  up; what a rating does; the history; volume steps, mute and moving between
+  stations) are tested as functions. GStreamer,
   the window, the tray and MPRIS have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
@@ -150,7 +154,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Resume the same song and position after a restart
 - [ ] Notifications: Skip button, show whether the song is liked
       (#86, PR 93, PR 273)
-- [ ] Keyboard: volume up/down/mute shortcuts, move between stations
+- [x] Keyboard: volume up/down/mute shortcuts, move between stations
       (#138, PR 29, PR 30, PR 139)
 - [x] Mark shared stations in the list (#84)
 - [x] Station editor: sort seeds and ratings by name or date
