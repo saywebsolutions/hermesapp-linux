@@ -134,8 +134,10 @@ Changed:
   stations; what the song notification says; pausing on screen lock;
   checking the proxy settings; what the D-Bus scripting methods answer) are
   tested as functions. The app logic is tested with a stand-in player,
-  keyring and Pandora server: what happens to the last station and the
-  saved song at start-up, and switching station by script.
+  keyring and Pandora server: start-up (the last station and the saved
+  song), signing in and out, ratings, tired, the station actions, switching
+  station by script, failures and retry (the automatic retry only as far as
+  whether it is pending), the history and the volume.
   GStreamer, the window, the tray, MPRIS and the D-Bus wiring of the
   scripting interface have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
@@ -168,9 +170,9 @@ refer to that repository (`#n` issue, `PR n` pull request).
       test could notice its start-up code breaking.
 - [x] Take `src/app.rs` off the list in `.cargo/mutants.toml`, so a change
       to the app logic must come with tests that notice it breaking.
-- [ ] Tests for the rest of the app logic. Measured 2026-12-06: tests
-      notice 25 of 65 breaks in `src/app.rs`. Unnoticed: sign-in and
-      sign-out, rating, the station actions, failures and retry, history.
+- [x] Tests for the rest of the app logic. Measured 2026-12-06: tests
+      notice all 65 breaks in `src/app.rs` that compile (2 more do not
+      compile); none are left unnoticed.
 - [ ] Tests for the window, dialogs, tray, media keys, keyring, network and
       player that run without a screen or sound, so those files come off
       that list too. Measured 2026-12-05: tests notice 139 of 473 breaks in

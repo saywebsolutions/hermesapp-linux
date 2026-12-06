@@ -21,7 +21,7 @@ fn run<F: Future>(future: F) -> F::Output {
 pub(crate) struct FakeServer {
     subscriber: bool,
     /// (method, body)
-    calls: RefCell<Vec<(String, Value)>>,
+    pub(crate) calls: RefCell<Vec<(String, Value)>>,
     hosts: RefCell<Vec<String>>,
     /// method -> error code, consumed once
     fail_next: RefCell<HashMap<&'static str, i64>>,
@@ -50,11 +50,11 @@ fn unquote(text: &str) -> String {
 }
 
 impl FakeServer {
-    fn methods(&self) -> Vec<String> {
+    pub(crate) fn methods(&self) -> Vec<String> {
         self.calls.borrow().iter().map(|(method, _)| method.clone()).collect()
     }
 
-    fn last(&self) -> (String, Value) {
+    pub(crate) fn last(&self) -> (String, Value) {
         self.calls.borrow().last().cloned().unwrap()
     }
 
@@ -62,7 +62,7 @@ impl FakeServer {
         self.results.borrow_mut().insert(method, result);
     }
 
-    fn fail(&self, method: &'static str, code: i64) {
+    pub(crate) fn fail(&self, method: &'static str, code: i64) {
         self.fail_next.borrow_mut().insert(method, code);
     }
 

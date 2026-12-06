@@ -689,13 +689,19 @@ mod tests {
 
     // -- the app with stand-ins -----------------------------------------------------------------
 
-    /// What the stand-in player was told: a station token and whether to play it, or to play.
+    /// What the stand-in player was told.
     #[derive(Debug, PartialEq)]
     enum Call {
+        /// A station token and whether to play it.
         SetStation(Option<String>, bool),
         /// Station token, song token, position and whether to play.
         Resume(String, String, f64, bool),
         Play,
+        Pause,
+        Next,
+        ClearQueue,
+        Stop,
+        SetRating(String, i64),
     }
 
     #[derive(Default)]
@@ -704,130 +710,297 @@ mod tests {
         station: RefCell<Option<Station>>,
         song: RefCell<Option<Song>>,
         volume: Cell<f64>,
+        listener: RefCell<Option<Box<dyn Fn(player::Event)>>>,
+    }
+
+    impl FakePlayer {
+        fn call(&self, call: Call) {
+            self.calls.borrow_mut().push(call);
+        }
+
+        /// Tells the app what happened, as the real player does.
+        fn tell(&self, event: player::Event) {
+            (self.listener.borrow().as_ref().unwrap())(event);
+        }
+
+        /// Starts playing `song`.
+        fn sing(&self, song: Song) {
+            self.song.replace(Some(song));
+            self.tell(player::Event::Song);
+        }
     }
 
     impl Playback for FakePlayer {
-        fn listen(&self, _listener: impl Fn(player::Event) + 'static) {}
+        fn listen(&self, listener: impl Fn(player::Event) + 'static) {
+            self.listener.replace(Some(Box::new(listener)));
+        }
         fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool) {
             let token = station.as_ref().map(|station| station.token.clone());
-            self.calls.borrow_mut().push(Call::SetStation(token, play));
+            self.call(Call::SetStation(token, play));
             self.station.replace(station);
         }
         fn resume(self: &Rc<Self>, station: Station, song: Song, position: f64, play: bool) {
             let call = Call::Resume(station.token.clone(), song.token.clone(), position, play);
-            self.calls.borrow_mut().push(call);
+            self.call(call);
             self.station.replace(Some(station));
             self.song.replace(Some(song));
         }
         fn play(self: &Rc<Self>) {
-            self.calls.borrow_mut().push(Call::Play);
+            self.call(Call::Play);
         }
-        fn pause(&self) {}
-        fn next(self: &Rc<Self>) {}
-        fn clear_queue(&self) {}
-        fn stop(self: &Rc<Self>) {}
+        fn pause(&self) {
+            self.call(Call::Pause);
+        }
+        fn next(self: &Rc<Self>) {
+            self.call(Call::Next);
+        }
+        fn clear_queue(&self) {
+            self.call(Call::ClearQueue);
+        }
+        fn stop(self: &Rc<Self>) {
+            self.call(Call::Stop);
+        }
         fn station(&self) -> Option<Station> {
             self.station.borrow().clone()
         }
         fn song(&self) -> Option<Song> {
             self.song.borrow().clone()
         }
-        fn set_rating(&self, _token: &str, _rating: i64) {}
+        fn set_rating(&self, token: &str, rating: i64) {
+            self.call(Call::SetRating(token.to_string(), rating));
+            if let Some(song) = self.song.borrow_mut().as_mut().filter(|song| song.token == token) {
+                song.rating = rating;
+            }
+        }
         fn volume(&self) -> f64 {
             self.volume.get()
         }
         fn set_volume(&self, volume: f64) {
-            self.volume.set(volume);
+            self.volume.set(volume.clamp(0.0, 1.0)); // as the real player does
         }
     }
 
-    /// Knows the one password the fake server takes.
-    struct FakeKeyring;
+    /// Passwords by username; a broken one saves nothing, as when there is no keyring.
+    #[derive(Default)]
+    struct FakeKeyring {
+        passwords: RefCell<std::collections::HashMap<String, String>>,
+        broken: bool,
+    }
+
+    impl FakeKeyring {
+        /// Holds the one password the fake server takes.
+        fn with_password() -> FakeKeyring {
+            let keyring = FakeKeyring::default();
+            keyring.save(USERNAME, "secret");
+            keyring
+        }
+
+        fn password(&self, username: &str) -> Option<String> {
+            self.passwords.borrow().get(username).cloned()
+        }
+    }
 
     impl Keyring for FakeKeyring {
-        fn load(&self, _username: &str) -> Option<String> {
-            Some("secret".to_string())
+        fn load(&self, username: &str) -> Option<String> {
+            self.password(username)
         }
-        fn save(&self, _username: &str, _password: &str) -> bool {
-            true
+        fn save(&self, username: &str, password: &str) -> bool {
+            if !self.broken {
+                self.passwords.borrow_mut().insert(username.into(), password.into());
+            }
+            !self.broken
         }
-        fn clear(&self, _username: &str) -> bool {
-            true
+        fn clear(&self, username: &str) -> bool {
+            self.passwords.borrow_mut().remove(username).is_some()
         }
     }
+
+    impl Keyring for Rc<FakeKeyring> {
+        fn load(&self, username: &str) -> Option<String> {
+            (**self).load(username)
+        }
+        fn save(&self, username: &str, password: &str) -> bool {
+            (**self).save(username, password)
+        }
+        fn clear(&self, username: &str) -> bool {
+            (**self).clear(username)
+        }
+    }
+
+    const USERNAME: &str = "me@example.com";
 
     type TestApp = App<FakePlayer, Rc<FakeServer>>;
 
+    /// The app with what it was given and what it said.
+    struct Fixture {
+        app: Rc<TestApp>,
+        server: Rc<FakeServer>,
+        keyring: Rc<FakeKeyring>,
+        events: Rc<RefCell<Vec<Event>>>,
+        history_path: PathBuf,
+        context: glib::MainContext,
+    }
+
+    impl Fixture {
+        /// Lets the app work until it waits for nothing.
+        fn settle(&self) {
+            while self.context.iteration(false) {}
+        }
+
+        fn player(&self) -> &FakePlayer {
+            &self.app.player
+        }
+
+        /// Forgets what was sent, told and said so far.
+        fn forget(&self) {
+            self.server.calls.borrow_mut().clear();
+            self.player().calls.borrow_mut().clear();
+            self.events.borrow_mut().clear();
+        }
+
+        fn emitted(&self, event: Event) -> bool {
+            self.events.borrow().contains(&event)
+        }
+
+        fn toasts(&self) -> Vec<String> {
+            let toast = |event: &Event| match event {
+                Event::Toast(message) => Some(message.clone()),
+                _ => None,
+            };
+            self.events.borrow().iter().filter_map(toast).collect()
+        }
+
+        /// The ratings of the history songs, newest first, as saved.
+        fn saved_ratings(&self) -> Vec<(String, i64)> {
+            let history = settings::load_history(&self.history_path);
+            history.into_iter().map(|song| (song.token, song.rating)).collect()
+        }
+    }
+
+    /// Opens the app with `keyring` and the settings `values` makes, on a Pandora with the
+    /// stations 1, 2 and the shared 3, then runs `test`. The app runs on a main loop of its own,
+    /// with files in a folder of its own.
+    fn opened(
+        name: &str,
+        keyring: FakeKeyring,
+        values: impl FnOnce(&mut settings::Values),
+        test: impl FnOnce(&Fixture),
+    ) {
+        let dir = Dir::new(&format!("app-{name}"));
+        let settings = Settings::load(dir.0.join("config.json"));
+        settings.update(values);
+        let server = server();
+        server.result(
+            "user.getStationList",
+            json!({ "stations": [
+                { "stationToken": "1", "stationId": "1", "stationName": "Beta" },
+                { "stationToken": "2", "stationId": "2", "stationName": "Alpha" },
+                { "stationToken": "3", "stationId": "3", "stationName": "Theirs", "isShared": true },
+            ] }),
+        );
+        let keyring = Rc::new(keyring);
+        let history_path = dir.0.join("history.json");
+        let app = App::new(
+            settings,
+            server.clone(),
+            dir.0.clone(),
+            Box::new(keyring.clone()),
+            |_, _| Ok(Rc::new(FakePlayer::default())),
+        )
+        .unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let heard = events.clone();
+        app.listen(move |event| heard.borrow_mut().push(event.clone()));
+        let fixture = Fixture {
+            app,
+            server,
+            keyring,
+            events,
+            history_path,
+            context: glib::MainContext::new(),
+        };
+        fixture.context.with_thread_default(|| test(&fixture)).unwrap();
+    }
+
     /// Opens the app with `last_station`, Play on launch `play_on_launch` and the song playing at
-    /// quit `saved`, lets it sign in and load the stations, then runs `test` with the app and a
-    /// way to let it work again. The app runs on a main loop of its own, with files in a folder
-    /// of its own.
+    /// quit `saved`, lets it sign in with the saved password and load the stations, then runs
+    /// `test`.
     fn launched(
         name: &str,
         last_station: &str,
         play_on_launch: bool,
         saved: Option<NowPlaying>,
-        test: impl FnOnce(&Rc<TestApp>, &dyn Fn()),
+        test: impl FnOnce(&Fixture),
     ) {
-        let dir = Dir::new(name);
-        settings::save_now_playing(&dir.0.join("now-playing.json"), saved.as_ref()).unwrap();
-        let settings = Settings::load(dir.0.join("config.json"));
-        settings.update(|values| {
-            values.username = "me@example.com".to_string();
+        let values = |values: &mut settings::Values| {
+            values.username = USERNAME.to_string();
             values.last_station = last_station.to_string();
             values.play_on_launch = play_on_launch;
             values.quality = "high".to_string();
+        };
+        opened(name, FakeKeyring::with_password(), values, |fixture| {
+            settings::save_now_playing(&fixture.app.now_playing_path, saved.as_ref()).unwrap();
+            fixture.app.start();
+            fixture.settle();
+            test(fixture);
         });
-        let server = server();
-        server.result(
-            "user.getStationList",
-            json!({ "stations": [{ "stationToken": "1", "stationId": "1", "stationName": "Beta" }] }),
-        );
-        let app = App::new(settings, server, dir.0.clone(), Box::new(FakeKeyring), |_, _| {
-            Ok(Rc::new(FakePlayer::default()))
-        })
-        .unwrap();
-        let context = glib::MainContext::new();
-        context
-            .with_thread_default(|| {
-                let settle = || while context.iteration(false) {};
-                app.start();
-                settle();
-                test(&app, &settle);
-            })
-            .unwrap();
     }
+
+    /// The automatic retry runs on the default main loop, which one thread at a time may hold:
+    /// tests that set it take turns.
+    fn retry_timer_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn retry_pending(app: &TestApp) -> bool {
+        app.retry_timer.borrow().is_some()
+    }
+
+    /// A song called "S" by "A", on `station_id`.
+    fn rated(token: &str, station_id: &str, rating: i64) -> Song {
+        Song {
+            title: "S".to_string(),
+            artist: "A".to_string(),
+            station_id: station_id.to_string(),
+            rating,
+            ..song(token)
+        }
+    }
+
+    // start-up
 
     #[test]
     fn plays_the_last_station_on_launch() {
-        launched("play-on-launch", "1", true, None, |app, _| {
-            assert!(app.pandora.authenticated());
+        launched("play-on-launch", "1", true, None, |f| {
+            assert!(f.app.pandora.authenticated());
             assert_eq!(
-                *app.player.calls.borrow(),
+                *f.player().calls.borrow(),
                 [Call::SetStation(Some("1".to_string()), true), Call::Play]
             );
-            assert_eq!(app.screen(), Screen::Main);
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert!(f.emitted(Event::Stations));
         });
     }
 
     #[test]
     fn only_selects_the_last_station_with_play_on_launch_off() {
-        launched("select-on-launch", "1", false, None, |app, _| {
+        launched("select-on-launch", "1", false, None, |f| {
             assert_eq!(
-                *app.player.calls.borrow(),
+                *f.player().calls.borrow(),
                 [Call::SetStation(Some("1".to_string()), false)]
             );
-            assert_eq!(app.screen(), Screen::Main);
+            assert_eq!(f.app.screen(), Screen::Main);
         });
     }
 
     #[test]
     fn an_unknown_or_no_last_station_is_left_alone() {
         for (name, last_station) in [("unknown-station", "9"), ("no-station", "")] {
-            launched(name, last_station, true, None, |app, _| {
-                assert!(app.pandora.authenticated());
-                assert!(app.player.calls.borrow().is_empty(), "{last_station:?}");
-                assert_eq!(app.screen(), Screen::Main);
+            launched(name, last_station, true, None, |f| {
+                assert!(f.app.pandora.authenticated());
+                assert!(f.player().calls.borrow().is_empty(), "{last_station:?}");
+                assert_eq!(f.app.screen(), Screen::Main);
             });
         }
     }
@@ -835,12 +1008,12 @@ mod tests {
     #[test]
     fn the_last_station_is_resumed_once_per_launch() {
         for play_on_launch in [true, false] {
-            launched("resumed-once", "1", play_on_launch, None, |app, settle| {
-                let calls = app.player.calls.borrow().len();
-                app.load_stations();
-                settle();
-                assert_eq!(app.screen(), Screen::Main);
-                assert_eq!(app.player.calls.borrow().len(), calls, "{play_on_launch}");
+            launched("resumed-once", "1", play_on_launch, None, |f| {
+                let calls = f.player().calls.borrow().len();
+                f.app.load_stations();
+                f.settle();
+                assert_eq!(f.app.screen(), Screen::Main);
+                assert_eq!(f.player().calls.borrow().len(), calls, "{play_on_launch}");
             });
         }
     }
@@ -848,21 +1021,21 @@ mod tests {
     #[test]
     fn resumes_the_saved_song_on_launch() {
         for play_on_launch in [true, false] {
-            launched("resume-song", "1", play_on_launch, Some(saved("1")), |app, _| {
+            launched("resume-song", "1", play_on_launch, Some(saved("1")), |f| {
                 assert_eq!(
-                    *app.player.calls.borrow(),
+                    *f.player().calls.borrow(),
                     [Call::Resume("1".to_string(), "s".to_string(), 42.0, play_on_launch)]
                 );
-                assert_eq!(app.screen(), Screen::Main);
+                assert_eq!(f.app.screen(), Screen::Main);
             });
         }
     }
 
     #[test]
     fn a_song_saved_on_another_station_is_not_resumed() {
-        launched("resume-other", "1", true, Some(saved("2")), |app, _| {
+        launched("resume-other", "1", true, Some(saved("2")), |f| {
             assert_eq!(
-                *app.player.calls.borrow(),
+                *f.player().calls.borrow(),
                 [Call::SetStation(Some("1".to_string()), true), Call::Play]
             );
         });
@@ -870,14 +1043,14 @@ mod tests {
 
     #[test]
     fn saves_the_song_playing_or_that_there_is_none() {
-        launched("save-now-playing", "", true, None, |app, _| {
-            let path = app.now_playing_path.clone();
-            app.save_now_playing(12.5);
+        launched("save-now-playing", "", true, None, |f| {
+            let path = f.app.now_playing_path.clone();
+            f.app.save_now_playing(12.5);
             assert!(path.exists());
             assert_eq!(settings::load_now_playing(&path), None);
 
-            app.player.resume(station("1"), saved("1").song, 0.0, true);
-            app.save_now_playing(12.5);
+            f.app.player.resume(station("1"), saved("1").song, 0.0, true);
+            f.app.save_now_playing(12.5);
             let expected = NowPlaying {
                 station_id: "1".to_string(),
                 position: 12.5,
@@ -888,31 +1061,473 @@ mod tests {
     }
 
     #[test]
+    fn without_a_username_or_a_saved_password_start_asks_for_them() {
+        let no_username = |_: &mut settings::Values| {};
+        let username = |values: &mut settings::Values| values.username = USERNAME.to_string();
+        opened("no-username", FakeKeyring::with_password(), no_username, |f| {
+            f.app.start();
+            f.settle();
+            assert_eq!(f.app.screen(), Screen::Login(None));
+            assert!(f.server.methods().is_empty());
+        });
+        opened("no-password", FakeKeyring::default(), username, |f| {
+            f.app.start();
+            f.settle();
+            assert_eq!(f.app.screen(), Screen::Login(None));
+            assert!(f.server.methods().is_empty());
+        });
+    }
+
+    // signing in and out
+
+    #[test]
+    fn signing_in_keeps_the_name_and_password_and_loads_the_stations() {
+        opened(
+            "sign-in",
+            FakeKeyring::default(),
+            |_| {},
+            |f| {
+                f.app.sign_in(USERNAME.to_string(), "secret".to_string());
+                f.settle();
+                assert_eq!(f.app.settings.get().username, USERNAME);
+                assert_eq!(f.keyring.password(USERNAME).as_deref(), Some("secret"));
+                assert_eq!(f.app.pandora.stations().len(), 3);
+                assert!(f.emitted(Event::Stations));
+                assert_eq!(f.app.screen(), Screen::Main);
+                assert!(f.toasts().is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn signing_in_without_a_keyring_says_the_password_was_not_saved() {
+        let keyring = FakeKeyring {
+            broken: true,
+            ..FakeKeyring::default()
+        };
+        opened(
+            "sign-in-no-keyring",
+            keyring,
+            |_| {},
+            |f| {
+                f.app.sign_in(USERNAME.to_string(), "secret".to_string());
+                f.settle();
+                assert_eq!(f.toasts(), ["No keyring available: the password was not saved."]);
+                assert_eq!(f.app.screen(), Screen::Main);
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_sign_in_shows_the_form_with_the_reason() {
+        opened(
+            "sign-in-refused",
+            FakeKeyring::default(),
+            |_| {},
+            |f| {
+                f.server.fail("auth.userLogin", INVALID_PASSWORD);
+                f.app.sign_in(USERNAME.to_string(), "secret".to_string());
+                f.settle();
+                assert_eq!(f.app.screen(), Screen::Login(Some("Invalid password".to_string())));
+                assert_eq!(f.app.settings.get().username, "");
+                assert_eq!(f.keyring.password(USERNAME), None);
+            },
+        );
+    }
+
+    #[test]
+    fn signing_out_forgets_the_password_and_the_session() {
+        launched("sign-out", "1", true, None, |f| {
+            f.forget();
+            f.app.sign_out();
+            assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
+            assert_eq!(f.keyring.password(USERNAME), None);
+            assert!(!f.app.pandora.authenticated());
+            assert!(f.emitted(Event::Stations));
+            assert_eq!(f.app.screen(), Screen::Login(None));
+
+            // Signing in again is a new start: the last station plays again.
+            f.forget();
+            f.app.sign_in(USERNAME.to_string(), "secret".to_string());
+            f.settle();
+            assert_eq!(
+                *f.player().calls.borrow(),
+                [Call::SetStation(Some("1".to_string()), true), Call::Play]
+            );
+        });
+    }
+
+    // ratings
+
+    #[test]
+    fn liking_sends_a_like_and_marks_the_song_and_its_history() {
+        launched("like", "1", true, None, |f| {
+            f.player().sing(rated("old", "1", 0));
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.like();
+            f.settle();
+            let (method, sent) = f.server.last();
+            assert_eq!(
+                (method.as_str(), &sent["trackToken"], &sent["isPositive"]),
+                ("station.addFeedback", &json!("t"), &json!(true))
+            );
+            assert_eq!(*f.player().calls.borrow(), [Call::SetRating("t".to_string(), 1)]);
+            assert_eq!(f.saved_ratings(), [("t".to_string(), 1), ("old".to_string(), 0)]);
+            assert_eq!(f.app.history()[0].rating, 1);
+            assert!(f.emitted(Event::Ratings));
+
+            // The same again takes the like back.
+            f.server.result(
+                "station.getStation",
+                json!({ "feedback": { "thumbsUp": [{ "songName": "S", "artistName": "A", "feedbackId": "f" }] } }),
+            );
+            f.forget();
+            f.app.like();
+            f.settle();
+            assert_eq!(f.server.methods(), ["station.getStation", "station.deleteFeedback"]);
+            assert_eq!(f.server.last().1["feedbackId"], "f");
+            assert_eq!(*f.player().calls.borrow(), [Call::SetRating("t".to_string(), 0)]);
+            assert_eq!(f.saved_ratings()[0], ("t".to_string(), 0));
+        });
+    }
+
+    #[test]
+    fn disliking_the_current_song_skips_it() {
+        launched("dislike", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.dislike();
+            f.settle();
+            let (method, sent) = f.server.last();
+            assert_eq!(
+                (method.as_str(), &sent["trackToken"], &sent["isPositive"]),
+                ("station.addFeedback", &json!("t"), &json!(false))
+            );
+            assert_eq!(
+                *f.player().calls.borrow(),
+                [Call::ClearQueue, Call::Next, Call::SetRating("t".to_string(), -1)]
+            );
+            assert_eq!(f.app.history()[0].rating, -1);
+        });
+    }
+
+    #[test]
+    fn disliking_a_song_from_the_history_does_not_skip() {
+        launched("dislike-history", "1", true, None, |f| {
+            f.player().sing(rated("old", "1", 0));
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.rate(rated("old", "1", 0), false);
+            f.settle();
+            assert_eq!(f.server.last().1["trackToken"], "old");
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.saved_ratings(), [("t".to_string(), 0), ("old".to_string(), -1)]);
+        });
+    }
+
+    #[test]
+    fn songs_of_shared_or_unknown_stations_are_not_rated() {
+        for (station, toast) in [
+            ("3", "Songs on shared stations cannot be rated."),
+            ("9", "This song's station no longer exists."),
+        ] {
+            launched("rate-refused", "1", true, None, |f| {
+                f.player().sing(rated("t", station, 0));
+                f.forget();
+                f.app.like();
+                f.settle();
+                assert_eq!(f.toasts(), [toast]);
+                assert!(f.server.methods().is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn a_failed_rating_is_told_and_changes_nothing() {
+        launched("rate-failed", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.server.fail("station.addFeedback", 1000);
+            f.forget();
+            f.app.like();
+            f.settle();
+            assert_eq!(f.toasts(), ["Read only mode"]);
+            assert_eq!(f.app.history()[0].rating, 0);
+            assert!(f.player().calls.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn tired_shelves_the_song_and_moves_on() {
+        launched("tired", "1", true, None, |f| {
+            f.forget();
+            f.app.tired(); // nothing playing
+            f.settle();
+            assert!(f.server.methods().is_empty());
+            assert!(f.player().calls.borrow().is_empty());
+
+            f.player().sing(rated("t", "1", 0));
+            f.app.tired();
+            f.settle();
+            let (method, sent) = f.server.last();
+            assert_eq!((method.as_str(), &sent["trackToken"]), ("user.sleepSong", &json!("t")));
+            assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+        });
+    }
+
+    // stations
+
+    #[test]
+    fn a_new_station_plays() {
+        launched("create", "", true, None, |f| {
+            f.server.result(
+                "station.createStation",
+                json!({ "stationToken": "4", "stationId": "4", "stationName": "New" }),
+            );
+            f.app.create_station("m".to_string());
+            f.settle();
+            assert_eq!(f.server.last().1["musicToken"], "m");
+            assert_eq!(
+                *f.player().calls.borrow(),
+                [Call::SetStation(Some("4".to_string()), true), Call::Play]
+            );
+            assert_eq!(f.app.settings.get().last_station, "4");
+            assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    #[test]
+    fn renaming_sends_the_new_name() {
+        launched("rename", "1", true, None, |f| {
+            f.forget();
+            f.app.rename_station(station("2"), "Gamma".to_string());
+            f.settle();
+            let (method, sent) = f.server.last();
+            assert_eq!(
+                (method.as_str(), &sent["stationToken"], &sent["stationName"]),
+                ("station.renameStation", &json!("2"), &json!("Gamma"))
+            );
+            assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    #[test]
+    fn deleting_the_playing_station_stops_it() {
+        launched("delete-playing", "1", true, None, |f| {
+            f.forget();
+            f.app.delete_station(station("1"));
+            f.settle();
+            assert_eq!(f.server.last().1["stationToken"], "1");
+            assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
+            assert_eq!(f.app.settings.get().last_station, "");
+            assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    #[test]
+    fn deleting_another_station_leaves_the_playing_one_alone() {
+        launched("delete-other", "1", true, None, |f| {
+            f.forget();
+            f.app.delete_station(station("2"));
+            f.settle();
+            assert_eq!(f.server.last().1["stationToken"], "2");
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.app.settings.get().last_station, "1");
+            assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    #[test]
     fn switches_to_a_station_by_id_or_name_and_saves_it_as_the_last() {
         for wanted in ["1", "Beta"] {
-            launched("switch-station", "", true, None, |app, _| {
-                assert_eq!(app.switch_station(wanted), Ok(()));
+            launched("switch-station", "", true, None, |f| {
+                assert_eq!(f.app.switch_station(wanted), Ok(()));
                 assert_eq!(
-                    *app.player.calls.borrow(),
+                    *f.player().calls.borrow(),
                     [Call::SetStation(Some("1".to_string()), true), Call::Play],
                     "{wanted}"
                 );
                 assert_eq!(
-                    app.player.station().map(|station| station.station_id),
+                    f.player().station().map(|station| station.station_id),
                     Some("1".to_string())
                 );
-                assert_eq!(app.settings.get().last_station, "1");
+                assert_eq!(f.app.settings.get().last_station, "1");
             });
         }
     }
 
     #[test]
     fn an_unknown_station_changes_nothing() {
-        launched("switch-unknown", "", true, None, |app, _| {
-            assert_eq!(app.switch_station("Blues"), Err("No station \"Blues\"".to_string()));
-            assert!(app.player.calls.borrow().is_empty());
-            assert_eq!(app.player.station(), None);
-            assert_eq!(app.settings.get().last_station, "");
+        launched("switch-unknown", "", true, None, |f| {
+            assert_eq!(f.app.switch_station("Blues"), Err("No station \"Blues\"".to_string()));
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.player().station(), None);
+            assert_eq!(f.app.settings.get().last_station, "");
+        });
+    }
+
+    // failures
+
+    #[test]
+    fn a_failed_action_asks_to_sign_in_again_only_when_that_helps() {
+        launched("action-sign-in", "1", true, None, |f| {
+            f.server.fail("station.renameStation", INVALID_USERNAME);
+            f.forget();
+            f.app.rename_station(station("1"), "Gamma".to_string());
+            f.settle();
+            assert_eq!(*f.player().calls.borrow(), [Call::Pause]);
+            assert_eq!(f.app.screen(), Screen::Login(Some("Invalid username".to_string())));
+            assert!(f.toasts().is_empty());
+        });
+        launched("action-toast", "1", true, None, |f| {
+            f.server.fail("station.renameStation", 1006);
+            f.forget();
+            f.app.rename_station(station("1"), "Gamma".to_string());
+            f.settle();
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert_eq!(f.toasts(), ["Station does not exist"]);
+        });
+    }
+
+    #[test]
+    fn stations_that_failed_to_load_are_retried() {
+        let _turn = retry_timer_turn();
+        let username = |values: &mut settings::Values| {
+            values.username = USERNAME.to_string();
+            values.last_station = "1".to_string();
+        };
+        opened("load-failed", FakeKeyring::with_password(), username, |f| {
+            f.server.fail("user.getStationList", 1);
+            f.app.start();
+            f.settle();
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert_eq!(f.app.failure().as_deref(), Some("Pandora is in Maintenance Mode"));
+            assert!(retry_pending(&f.app));
+            assert!(f.player().calls.borrow().is_empty());
+
+            f.forget();
+            f.app.retry();
+            f.settle();
+            assert_eq!(f.app.failure(), None);
+            assert!(!retry_pending(&f.app));
+            assert_eq!(f.server.methods(), ["user.getStationList"]);
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert_eq!(
+                *f.player().calls.borrow(),
+                [Call::SetStation(Some("1".to_string()), true), Call::Play]
+            );
+        });
+    }
+
+    #[test]
+    fn a_player_failure_is_retried_with_play() {
+        launched("player-failed", "1", true, None, |f| {
+            f.player().tell(player::Event::Failed(
+                "Stream failed".to_string(),
+                Some(PLAYLIST_EXCEEDED),
+            ));
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert_eq!(f.app.failure().as_deref(), Some("Stream failed"));
+            assert!(!retry_pending(&f.app)); // Pandora would block the account
+
+            f.forget();
+            f.app.retry();
+            assert_eq!(*f.player().calls.borrow(), [Call::Play]);
+            assert_eq!(f.app.failure(), None);
+            assert!(f.emitted(Event::Screen));
+        });
+    }
+
+    #[test]
+    fn playing_or_signing_out_drops_the_pending_retry() {
+        let _turn = retry_timer_turn();
+        launched("retry-play", "1", true, None, |f| {
+            f.player()
+                .tell(player::Event::Failed("Stream failed".to_string(), None));
+            assert!(retry_pending(&f.app));
+            f.app.play(station("2"));
+            assert!(!retry_pending(&f.app));
+            assert_eq!(f.app.failure(), None);
+        });
+        launched("retry-sign-out", "1", true, None, |f| {
+            f.player()
+                .tell(player::Event::Failed("Stream failed".to_string(), None));
+            f.app.sign_out();
+            assert!(!retry_pending(&f.app));
+            assert_eq!(f.app.failure(), None);
+        });
+    }
+
+    #[test]
+    fn a_player_failure_that_needs_a_sign_in_shows_the_form() {
+        launched("player-sign-in", "1", true, None, |f| {
+            f.player().tell(player::Event::Failed(
+                "Invalid username".to_string(),
+                Some(INVALID_USERNAME),
+            ));
+            assert_eq!(f.app.screen(), Screen::Login(Some("Invalid username".to_string())));
+            assert_eq!(f.app.failure(), None);
+        });
+    }
+
+    // history and volume
+
+    #[test]
+    fn each_new_song_goes_first_in_the_saved_history() {
+        launched("history", "1", true, None, |f| {
+            f.player().sing(rated("a", "1", 0));
+            f.player().sing(rated("b", "1", 1));
+            let tokens: Vec<_> = f.app.history().into_iter().map(|song| song.token).collect();
+            assert_eq!(tokens, ["b", "a"]);
+            assert_eq!(f.saved_ratings(), [("b".to_string(), 1), ("a".to_string(), 0)]);
+            assert!(f.emitted(Event::Song));
+
+            f.forget();
+            f.player().tell(player::Event::State);
+            assert_eq!(*f.events.borrow(), [Event::State]);
+        });
+    }
+
+    #[test]
+    fn a_rating_removed_in_the_editor_is_forgotten_on_its_songs_only() {
+        launched("feedback-deleted", "1", true, None, |f| {
+            let other_title = Song {
+                title: "Other".to_string(),
+                ..rated("title", "1", 1)
+            };
+            let other_artist = Song {
+                artist: "Other".to_string(),
+                ..rated("artist", "1", 1)
+            };
+            for song in [other_title, other_artist, rated("station", "2", 1), rated("t", "1", 1)] {
+                f.player().sing(song);
+            }
+            f.forget();
+            let feedback = Entry {
+                id: "f".to_string(),
+                song: "S".to_string(),
+                artist: "A".to_string(),
+                music_token: String::new(),
+                created: 0,
+            };
+            f.app.feedback_deleted(&station("1"), &feedback);
+            assert_eq!(*f.player().calls.borrow(), [Call::SetRating("t".to_string(), 0)]);
+            let ratings = |which: Vec<(String, i64)>| which.into_iter().map(|(_, rating)| rating).collect::<Vec<_>>();
+            assert_eq!(ratings(f.saved_ratings()), [0, 1, 1, 1]);
+            assert!(f.emitted(Event::Ratings));
+        });
+    }
+
+    #[test]
+    fn the_volume_is_the_players_and_is_kept() {
+        launched("volume", "1", true, None, |f| {
+            f.app.set_volume(0.5);
+            assert_eq!(f.player().volume(), 0.5);
+            assert_eq!(f.app.settings.get().volume, 0.5);
+            assert!(f.emitted(Event::Volume));
+            f.app.set_volume(-1.0);
+            assert_eq!(f.app.settings.get().volume, 0.0);
         });
     }
 }
