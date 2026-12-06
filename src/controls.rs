@@ -1,4 +1,5 @@
-//! The rules behind the volume and station shortcuts, the song notification and the screen lock.
+//! The rules behind the volume and station shortcuts, the song notification, the song link and the
+//! screen lock.
 
 use crate::pandora::{Song, Station};
 
@@ -41,6 +42,11 @@ pub fn notification(song: &Song) -> (String, String) {
         body.push_str("\n♥ Liked");
     }
     (song.title.clone(), body)
+}
+
+/// The link to the song on Pandora, to copy; none when Pandora gave none.
+pub fn link(song: &Song) -> Option<&str> {
+    Some(song.title_url.as_str()).filter(|url| !url.is_empty())
 }
 
 /// What to do when the screen locks (`locked`) or unlocks, with pausing on lock switched on
@@ -168,6 +174,20 @@ mod tests {
             notification(&song(1)),
             ("Song".into(), "Artist — Album\n♥ Liked".into())
         );
+    }
+
+    #[test]
+    fn a_song_with_a_link_gives_that_link() {
+        let song = Song {
+            title_url: "https://www.pandora.com/song".into(),
+            ..Song::default()
+        };
+        assert_eq!(link(&song), Some("https://www.pandora.com/song"));
+    }
+
+    #[test]
+    fn a_song_without_a_link_gives_none() {
+        assert_eq!(link(&Song::default()), None);
     }
 
     #[test]
