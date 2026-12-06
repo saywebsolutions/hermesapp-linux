@@ -122,8 +122,10 @@ fn icons_dir() -> PathBuf {
 impl Ui {
     fn start(application: &adw::Application) -> Result<Rc<Ui>, String> {
         let http = Http::default();
+        let config = Settings::load(settings::config_path());
+        http.set_proxy(config.get().proxy().as_deref());
         let app = App::new(
-            Settings::load(settings::config_path()),
+            config,
             http.clone(),
             settings::state_dir(),
             Box::new(keyring::SecretService),
@@ -219,7 +221,7 @@ impl Ui {
             "next-station" => window.step_station(true),
             "previous-station" => window.step_station(false),
             "new-station" => window.new_station(),
-            "preferences" => dialogs::preferences(&window.window, app),
+            "preferences" => dialogs::preferences(&window.window, app, &window.http),
             "sign-out" => app.sign_out(),
             "about" => dialogs::about(&window.window),
             "show" => window.window.present(),

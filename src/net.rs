@@ -1,7 +1,8 @@
-//! HTTP through libsoup, on the GLib main loop. The system proxy configuration applies.
+//! HTTP through libsoup, on the GLib main loop. The system proxy configuration applies unless a
+//! proxy is set in Preferences.
 
-use gtk::glib;
 use gtk::glib::translate::IntoGlib;
+use gtk::{gio, glib};
 use soup::prelude::*;
 
 use crate::pandora::Transport;
@@ -19,6 +20,16 @@ impl Default for Http {
 }
 
 impl Http {
+    /// Sends every later request, of all clones, through the proxy at `uri`; `None` goes back to
+    /// the system proxy configuration.
+    pub fn set_proxy(&self, uri: Option<&str>) {
+        let resolver = match uri {
+            Some(uri) => gio::SimpleProxyResolver::new(Some(uri), &[] as &[&str]),
+            None => gio::ProxyResolver::default(),
+        };
+        self.0.set_proxy_resolver(Some(&resolver));
+    }
+
     async fn send(&self, message: soup::Message) -> Result<Vec<u8>, String> {
         let body = self.0.send_and_read_future(&message, glib::Priority::DEFAULT).await;
         let body = body.map_err(|error| error.message().to_string())?;

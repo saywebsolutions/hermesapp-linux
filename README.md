@@ -65,6 +65,8 @@ libadwaita 1.7; older versions are untested.
 - Start at login, hidden in the tray (a switch in Preferences, or
   `hermes --hidden`)
 - MPRIS: media keys, desktop media controls, `playerctl`
+- An HTTP or SOCKS proxy in Preferences for the Pandora calls and album
+  art, and optionally the audio; without one the system proxy applies
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -93,7 +95,6 @@ new station, Ctrl+, preferences, Ctrl+Q quit.
 Not ported:
 
 - Last.fm scrobbling
-- Proxy settings (the system proxy configuration is used)
 - AppleScript and Growl, replaced by MPRIS, application actions and
   desktop notifications
 
@@ -110,19 +111,20 @@ Changed:
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what the song notification says; pausing on screen lock) are
-  tested as functions. The app logic is tested with a stand-in player,
-  keyring and Pandora server: what happens to the last station and the
-  saved song at start-up.
+  stations; what the song notification says; pausing on screen lock;
+  checking the proxy settings) are tested as functions. The app logic is
+  tested with a stand-in player, keyring and Pandora server: what happens
+  to the last station and the saved song at start-up.
   GStreamer, the window, the tray and MPRIS have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
-- Not yet exercised: the dialogs, ratings, the shared-station mark,
-  notifications, pause on suspend, pause on screen lock, start at login,
-  Play on launch switched off, resuming the saved song and its position (or
-  falling back to a new song when its stream has expired), and recovery
-  from errors.
+- Not yet exercised: the dialogs (the proxy settings included), ratings,
+  the shared-station mark, notifications, pause on suspend, pause on screen
+  lock, start at login, Play on launch switched off, resuming the saved
+  song and its position (or falling back to a new song when its stream has
+  expired), and recovery from errors. No traffic has gone through a real
+  HTTP or SOCKS proxy, for the Pandora calls or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -159,7 +161,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#135, #154, PR 141, PR 155)
 - [ ] Last.fm scrobbling: scrobble, "now playing", love liked tracks,
       only-scrobble-liked option (#1, #40, #49, PR 39, PR 45)
-- [ ] Proxy preferences: HTTP and SOCKS, optionally for audio too
+- [x] Proxy preferences: HTTP and SOCKS, optionally for audio too
       (#48, #94, #192, PR 290)
 - [x] Resume the same song and position after a restart
 - [x] Notifications: Skip button, show whether the song is liked
