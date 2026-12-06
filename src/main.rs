@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use hermes::app::{App, Event};
+use hermes::app::{After, App, Event};
 use hermes::mpris::Mpris;
 use hermes::net::Http;
 use hermes::player::{Playback, Player};
@@ -20,7 +20,7 @@ const CSS: &str = ".hermes-play { min-width: 48px; min-height: 48px; }";
 
 /// (name, accelerator). Every action is also reachable from outside the app:
 /// `gapplication action org.hermesapp.Hermes next`.
-const ACTIONS: [(&str, &str); 18] = [
+const ACTIONS: [(&str, &str); 20] = [
     ("playpause", "<Primary>space"),
     ("play", ""),
     ("pause", ""),
@@ -28,6 +28,8 @@ const ACTIONS: [(&str, &str); 18] = [
     ("like", "<Primary>l"),
     ("dislike", "<Primary>d"),
     ("tired", "<Primary>t"),
+    ("stop-after", ""),
+    ("quit-after", ""),
     ("volume-up", "<Primary>Up"),
     ("volume-down", "<Primary>Down"),
     ("mute", "<Primary>m"),
@@ -40,6 +42,15 @@ const ACTIONS: [(&str, &str); 18] = [
     ("show", ""),
     ("quit", "<Primary>q"),
 ];
+
+/// The choice an action makes for the end of the song, if it is one of those.
+fn after(name: &str) -> Option<After> {
+    match name {
+        "stop-after" => Some(After::Stop),
+        "quit-after" => Some(After::Quit),
+        _ => None,
+    }
+}
 
 /// How long a hidden start waits for a tray before it shows the window after all.
 const TRAY_WAIT_SECONDS: u32 = 5;
@@ -98,6 +109,7 @@ fn main() -> glib::ExitCode {
 
     application.connect_shutdown(move |_| {
         if let Some(ui) = ui.get() {
+            glib::MainContext::default().block_on(ui.app.send_tired());
             ui.app.save_history();
             ui.app.save_now_playing(ui.app.player.position().unwrap_or(0.0));
             ui.app.player.stop();
@@ -151,7 +163,11 @@ impl Ui {
         });
 
         for (name, accelerator) in ACTIONS {
-            let action = gio::SimpleAction::new(name, None);
+            // A choice for the end of the song shows a check mark while it holds.
+            let action = match after(name) {
+                Some(_) => gio::SimpleAction::new_stateful(name, None, &false.to_variant()),
+                None => gio::SimpleAction::new(name, None),
+            };
             let weak = Rc::downgrade(&ui);
             action.connect_activate(move |_, _| {
                 if let Some(ui) = weak.upgrade() {
@@ -212,6 +228,7 @@ impl Ui {
             "like" => app.like(),
             "dislike" => app.dislike(),
             "tired" => app.tired(),
+            "stop-after" | "quit-after" => app.choose_after(after(name).expect("a choice")),
             "volume-up" => app.set_volume(controls::step_volume(app.player.volume(), true)),
             "volume-down" => app.set_volume(controls::step_volume(app.player.volume(), false)),
             "mute" => {
@@ -249,6 +266,19 @@ impl Ui {
     }
 
     fn on_event(&self, event: &Event) {
+        match event {
+            Event::Quit => return self.application.quit(),
+            Event::After => {
+                for (name, _) in ACTIONS {
+                    if let Some(choice) = after(name)
+                        && let Some(action) = self.application.lookup_action(name)
+                    {
+                        action.change_state(&(self.app.after() == Some(choice)).to_variant());
+                    }
+                }
+            }
+            _ => {}
+        }
         let player = &self.app.player;
         let song = player.song();
         if let Some(tray) = self.tray.get() {

@@ -21,6 +21,8 @@ use crate::settings::{self, NowPlaying, Settings};
 
 const HISTORY_LIMIT: usize = 20;
 const AUTO_RETRY_SECONDS: u32 = 20;
+/// How long "tired of this song" can be taken back before Pandora is told.
+pub const TIRED_UNDO_SECONDS: u32 = 5;
 
 /// Errors that mean "sign in again" once automatic re-login has failed.
 fn sign_in_error(code: Option<i64>) -> bool {
@@ -44,6 +46,35 @@ fn remember(history: &mut Vec<Song>, song: Song) {
     history.retain(|played| played.token != song.token);
     history.insert(0, song);
     history.truncate(HISTORY_LIMIT);
+}
+
+/// What to do when the current song ends, in place of playing the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum After {
+    Stop,
+    Quit,
+}
+
+/// What follows the end of a song.
+#[derive(Debug, PartialEq)]
+enum End {
+    Next,
+    Pause,
+    Quit,
+}
+
+/// What follows the end of a song with `after` chosen.
+fn at_end(after: Option<After>) -> End {
+    match after {
+        None => End::Next,
+        Some(After::Stop) => End::Pause,
+        Some(After::Quit) => End::Quit,
+    }
+}
+
+/// The choice once `chosen` is chosen: choosing the one in place takes it back.
+fn choose(current: Option<After>, chosen: After) -> Option<After> {
+    if current == Some(chosen) { None } else { Some(chosen) }
 }
 
 /// What happens to the last station when Hermes opens.
@@ -110,6 +141,12 @@ pub enum Event {
     Volume,
     /// Something to tell the user in passing.
     Toast(String),
+    /// The song was skipped as tired; [`App::undo_tired`] can take that back for a while.
+    Tired(Box<Song>),
+    /// What happens after this song changed.
+    After,
+    /// The song ended with Quit chosen: Hermes quits.
+    Quit,
 }
 
 /// The player and the way to Pandora are type parameters so that tests can use stand-ins; the
@@ -134,8 +171,12 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     failure: RefCell<Option<String>>,
     retry: Cell<Option<Retry>>,
     retry_timer: RefCell<Option<glib::SourceId>>,
+    /// The song waiting to be reported as tired, and the timer that reports it.
+    tired: RefCell<Option<(Song, glib::JoinHandle<()>)>>,
     /// The last station was resumed, which happens once per launch.
     started: Cell<bool>,
+    /// What happens when this song ends; any other song clears it.
+    after: Cell<Option<After>>,
     listeners: RefCell<Vec<Rc<dyn Fn(&Event)>>>,
 }
 
@@ -183,7 +224,9 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             failure: RefCell::default(),
             retry: Cell::default(),
             retry_timer: RefCell::default(),
+            tired: RefCell::default(),
             started: Cell::default(),
+            after: Cell::default(),
             listeners: RefCell::default(),
         });
         let weak = Rc::downgrade(&app);
@@ -227,6 +270,10 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
 
     pub fn last_played(&self) -> HashMap<String, i64> {
         self.last_played.borrow().clone()
+    }
+
+    pub fn after(&self) -> Option<After> {
+        self.after.get()
     }
 
     fn show(&self, screen: Screen) {
@@ -459,15 +506,70 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         }
     }
 
-    /// Shelve the current song for a month, and move on.
+    /// Shelve the current song for a month, and move on. Pandora is told only after
+    /// [`TIRED_UNDO_SECONDS`], so that [`Self::undo_tired`] can take it back; a song still waiting
+    /// from before is sent at once.
     pub fn tired(self: &Rc<Self>) {
         let Some(song) = self.player.song() else { return };
-        self.spawn(|app| async move {
-            if let Err(error) = app.pandora.tired_of_song(&song.token).await {
-                app.report(&error);
+        glib::spawn_future_local(self.send_tired());
+        let weak = Rc::downgrade(self);
+        let token = song.token.clone();
+        let timer = glib::spawn_future_local(async move {
+            glib::timeout_future_seconds(TIRED_UNDO_SECONDS).await;
+            let Some(app) = weak.upgrade() else { return };
+            // This timer is the one running: nothing to cancel.
+            if let Some((song, _)) = app.take_tired(&token) {
+                app.tell_tired(&song).await;
             }
         });
+        self.tired.replace(Some((song.clone(), timer)));
         self.player.next();
+        self.emit(Event::Tired(Box::new(song)));
+    }
+
+    /// Takes back "tired" for the song with `token`, if it still waits. It stays skipped.
+    pub fn undo_tired(&self, token: &str) {
+        if let Some((_, timer)) = self.take_tired(token) {
+            timer.abort();
+        }
+    }
+
+    /// Sends the song waiting to be reported as tired, if any, at once: for a second "tired", and
+    /// before quitting.
+    pub fn send_tired(self: &Rc<Self>) -> impl Future<Output = ()> + 'static {
+        let waiting = self.tired.take().map(|(song, timer)| {
+            timer.abort();
+            song
+        });
+        let app = self.clone();
+        async move {
+            if let Some(song) = waiting {
+                app.tell_tired(&song).await;
+            }
+        }
+    }
+
+    /// The waiting song and its timer, if the song has `token`.
+    fn take_tired(&self, token: &str) -> Option<(Song, glib::JoinHandle<()>)> {
+        self.tired.borrow_mut().take_if(|(song, _)| song.token == token)
+    }
+
+    /// Tells Pandora that `song` is shelved for a month (`user.sleepSong`).
+    async fn tell_tired(&self, song: &Song) {
+        if let Err(error) = self.pandora.tired_of_song(&song.token).await {
+            self.report(&error);
+        }
+    }
+
+    /// Stop or quit when this song ends; choosing the same again takes it back.
+    pub fn choose_after(&self, chosen: After) {
+        self.set_after(choose(self.after.get(), chosen));
+    }
+
+    fn set_after(&self, after: Option<After>) {
+        if self.after.replace(after) != after {
+            self.emit(Event::After);
+        }
     }
 
     /// Like or dislike; doing the same again removes the rating.
@@ -566,6 +668,8 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     fn on_player(self: &Rc<Self>, event: player::Event) {
         match event {
             player::Event::Song => {
+                // A song that did not end was skipped; the choice was for it.
+                self.set_after(None);
                 if let Some(song) = self.player.song() {
                     remember(&mut self.history.borrow_mut(), song);
                     self.save_history();
@@ -573,6 +677,15 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                 self.emit(Event::Song);
             }
             player::Event::State => self.emit(Event::State),
+            player::Event::Ended => {
+                let end = at_end(self.after.get());
+                self.set_after(None);
+                match end {
+                    End::Next => self.player.next(),
+                    End::Pause => self.player.pause(),
+                    End::Quit => self.emit(Event::Quit),
+                }
+            }
             player::Event::Failed(message, code) => self.show_failure(message, code, Retry::Play),
         }
     }
@@ -693,6 +806,22 @@ mod tests {
         assert_eq!(rating_after(-1, false), 0);
         assert_eq!(rating_after(1, false), -1);
         assert_eq!(rating_after(-1, true), 1);
+    }
+
+    #[test]
+    fn the_end_of_a_song_plays_the_next_or_does_what_was_chosen() {
+        assert_eq!(at_end(None), End::Next);
+        assert_eq!(at_end(Some(After::Stop)), End::Pause);
+        assert_eq!(at_end(Some(After::Quit)), End::Quit);
+    }
+
+    #[test]
+    fn choosing_again_takes_it_back_and_the_other_replaces_it() {
+        assert_eq!(choose(None, After::Stop), Some(After::Stop));
+        assert_eq!(choose(Some(After::Stop), After::Stop), None);
+        assert_eq!(choose(Some(After::Quit), After::Quit), None);
+        assert_eq!(choose(Some(After::Stop), After::Quit), Some(After::Quit));
+        assert_eq!(choose(Some(After::Quit), After::Stop), Some(After::Stop));
     }
 
     #[test]
@@ -873,6 +1002,24 @@ mod tests {
         /// Lets the app work until it waits for nothing.
         fn settle(&self) {
             while self.context.iteration(false) {}
+        }
+
+        /// Lets the app work for `seconds`, timers included.
+        fn wait(&self, seconds: u32) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds.into());
+            while std::time::Instant::now() < end {
+                self.settle();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        /// The songs reported as tired, in order.
+        fn slept(&self) -> Vec<String> {
+            let calls = self.server.calls.borrow();
+            let slept = calls.iter().filter(|(method, _)| method == "user.sleepSong");
+            slept
+                .map(|(_, sent)| sent["trackToken"].as_str().unwrap().to_string())
+                .collect()
         }
 
         fn player(&self) -> &FakePlayer {
@@ -1325,20 +1472,71 @@ mod tests {
     }
 
     #[test]
-    fn tired_shelves_the_song_and_moves_on() {
+    fn tired_skips_at_once_and_tells_pandora_only_when_not_undone() {
         launched("tired", "1", true, None, |f| {
             f.forget();
             f.app.tired(); // nothing playing
             f.settle();
-            assert!(f.server.methods().is_empty());
             assert!(f.player().calls.borrow().is_empty());
+            assert!(f.events.borrow().is_empty());
 
             f.player().sing(rated("t", "1", 0));
             f.app.tired();
             f.settle();
-            let (method, sent) = f.server.last();
-            assert_eq!((method.as_str(), &sent["trackToken"]), ("user.sleepSong", &json!("t")));
             assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+            assert!(f.emitted(Event::Tired(Box::new(rated("t", "1", 0)))));
+            f.wait(TIRED_UNDO_SECONDS - 1);
+            assert!(f.server.methods().is_empty());
+            f.wait(3);
+            assert_eq!(f.slept(), ["t"]);
+        });
+    }
+
+    #[test]
+    fn undo_sends_nothing_and_the_song_stays_skipped() {
+        launched("tired-undo", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.tired();
+            f.app.undo_tired("other"); // not the waiting song
+            f.app.undo_tired("t");
+            f.wait(TIRED_UNDO_SECONDS + 2);
+            assert!(f.server.methods().is_empty());
+            assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+            f.context.block_on(f.app.send_tired());
+            assert!(f.server.methods().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_second_tired_sends_the_first_at_once_and_each_once() {
+        launched("tired-twice", "1", true, None, |f| {
+            f.player().sing(rated("a", "1", 0));
+            f.forget();
+            f.app.tired();
+            f.player().sing(rated("b", "1", 0));
+            f.app.tired();
+            f.settle();
+            assert_eq!(f.slept(), ["a"]);
+            assert_eq!(*f.player().calls.borrow(), [Call::Next, Call::Next]);
+            f.app.undo_tired("a"); // its toast, too late: changes nothing
+            f.wait(TIRED_UNDO_SECONDS + 2);
+            assert_eq!(f.slept(), ["a", "b"]);
+        });
+    }
+
+    #[test]
+    fn quitting_sends_the_waiting_song_first() {
+        launched("tired-quit", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.tired();
+            f.settle();
+            assert!(f.server.methods().is_empty());
+            f.context.block_on(f.app.send_tired());
+            assert_eq!(f.slept(), ["t"]);
+            f.wait(TIRED_UNDO_SECONDS + 2);
+            assert_eq!(f.slept(), ["t"]);
         });
     }
 
@@ -1596,5 +1794,63 @@ mod tests {
             f.app.set_volume(-1.0);
             assert_eq!(f.app.settings.get().volume, 0.0);
         });
+    }
+
+    // after this song
+
+    #[test]
+    fn a_chosen_stop_or_quit_is_told_and_can_be_taken_back() {
+        launched("after-choose", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.choose_after(After::Stop);
+            assert_eq!(f.app.after(), Some(After::Stop));
+            assert!(f.emitted(Event::After));
+            f.app.choose_after(After::Quit);
+            assert_eq!(f.app.after(), Some(After::Quit));
+            f.app.choose_after(After::Quit);
+            assert_eq!(f.app.after(), None);
+            f.forget();
+            f.player().sing(rated("u", "1", 0));
+            assert!(!f.emitted(Event::After)); // nothing changed
+        });
+    }
+
+    #[test]
+    fn a_song_that_starts_without_the_last_ending_clears_the_choice() {
+        // Next, tired, a dislike and a failed song bring another song; a station change, none.
+        for next in [Some(rated("u", "1", 0)), None] {
+            launched("after-skip", "1", true, None, |f| {
+                f.player().sing(rated("t", "1", 0));
+                f.app.choose_after(After::Stop);
+                f.forget();
+                f.player().song.replace(next.clone());
+                f.player().tell(player::Event::Song);
+                assert_eq!(f.app.after(), None);
+                assert!(f.emitted(Event::After));
+            });
+        }
+    }
+
+    #[test]
+    fn a_song_that_ends_plays_the_next_or_stops_or_quits_once() {
+        for (after, call, quits) in [
+            (None, Some(Call::Next), false),
+            (Some(After::Stop), Some(Call::Pause), false),
+            (Some(After::Quit), None, true),
+        ] {
+            launched("after-end", "1", true, None, |f| {
+                f.player().sing(rated("t", "1", 0));
+                if let Some(after) = after {
+                    f.app.choose_after(after);
+                }
+                f.forget();
+                f.player().tell(player::Event::Ended);
+                assert_eq!(f.player().calls.borrow().first(), call.as_ref());
+                assert_eq!(f.emitted(Event::Quit), quits);
+                assert_eq!(f.app.after(), None);
+                assert_eq!(f.emitted(Event::After), after.is_some());
+            });
+        }
     }
 }
