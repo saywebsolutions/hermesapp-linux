@@ -34,6 +34,8 @@ pub struct Values {
     pub proxy_port: Option<u16>,
     /// Send the audio through the proxy too, not only the Pandora calls.
     pub proxy_audio: bool,
+    /// Keep the window above others; X11 only.
+    pub always_on_top: bool,
 }
 
 impl Default for Values {
@@ -51,6 +53,7 @@ impl Default for Values {
             proxy_host: String::new(),
             proxy_port: None,
             proxy_audio: false,
+            always_on_top: false,
         }
     }
 }
@@ -80,6 +83,7 @@ impl Values {
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port != 0);
         values.proxy_audio = saved["proxy_audio"].as_bool().unwrap_or(values.proxy_audio);
+        values.always_on_top = saved["always_on_top"].as_bool().unwrap_or(values.always_on_top);
         values
     }
 
@@ -124,6 +128,12 @@ pub fn proxy_uri(kind: &str, host: &str, port: &str) -> Result<Option<String>, S
         Ok(port) if port != 0 => Ok(Some(format!("{scheme}://{host}:{port}"))),
         _ => Err("The proxy port must be a number from 1 to 65535.".to_string()),
     }
+}
+
+/// Whether a display of this GType ("GdkX11Display", ...) can keep a window above others. Only X11
+/// can: Wayland gives programs no way to do it.
+pub fn offers_always_on_top(display_type: &str) -> bool {
+    display_type == "GdkX11Display"
 }
 
 /// The preferences, written to disk on every change.
@@ -290,6 +300,7 @@ pub(crate) mod tests {
             proxy_host: String::new(),
             proxy_port: None,
             proxy_audio: false,
+            always_on_top: false,
         };
         assert_eq!(settings.get(), expected);
 
@@ -298,7 +309,7 @@ pub(crate) mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         let written = PYTHON_CONFIG.replace(
             "\"4242\"\n}",
-            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false\n}",
+            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false,\n  \"always_on_top\": false\n}",
         );
         assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
@@ -327,7 +338,7 @@ pub(crate) mod tests {
         };
         let values = read(
             r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "future": true,
-                "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on"}"#,
+                "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on", "always_on_top": "yes"}"#,
         );
         let expected = Values {
             quality: "low".into(),
@@ -355,6 +366,25 @@ pub(crate) mod tests {
         let path = dir.0.join("config.json");
         Settings::load(path.clone()).update(|values| values.pause_on_lock = true);
         assert!(Settings::load(path).get().pause_on_lock);
+    }
+
+    #[test]
+    fn always_on_top_is_off_by_default_and_remembered() {
+        assert!(!Values::default().always_on_top);
+        let dir = Dir::new("on-top");
+        let path = dir.0.join("config.json");
+        fs::write(&path, r#"{"quality": "low"}"#).unwrap();
+        assert!(!Settings::load(path.clone()).get().always_on_top);
+        Settings::load(path.clone()).update(|values| values.always_on_top = true);
+        assert!(Settings::load(path).get().always_on_top);
+    }
+
+    #[test]
+    fn offers_always_on_top_only_on_x11() {
+        assert!(offers_always_on_top("GdkX11Display"));
+        for other in ["GdkWaylandDisplay", "GdkBroadwayDisplay", ""] {
+            assert!(!offers_always_on_top(other), "{other}");
+        }
     }
 
     #[test]

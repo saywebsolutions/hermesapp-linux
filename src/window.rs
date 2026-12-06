@@ -12,7 +12,7 @@ use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, sort_stations};
 use crate::player::Playback;
-use crate::{controls, dialogs};
+use crate::{controls, dialogs, settings};
 
 fn clock(seconds: Option<f64>) -> String {
     match seconds {
@@ -303,6 +303,11 @@ impl Window {
         let menu = gio::Menu::new();
         let section = gio::Menu::new();
         section.append(Some("Preferences"), Some("app.preferences"));
+        let on_x11 =
+            gdk::Display::default().is_some_and(|display| settings::offers_always_on_top(display.type_().name()));
+        if on_x11 {
+            section.append(Some("Always on Top"), Some("win.always-on-top"));
+        }
         section.append(Some("Sign Out"), Some("app.sign-out"));
         menu.append_section(None, &section);
         let section = gio::Menu::new();
@@ -403,6 +408,9 @@ impl Window {
         });
         this.connect();
         this.add_actions();
+        if on_x11 {
+            this.add_always_on_top();
+        }
         this.refresh_stations();
         this.refresh_history();
         this.refresh_song();
@@ -545,6 +553,29 @@ impl Window {
             };
             add(&format!("open-{kind}"), None, Box::new(run));
         }
+    }
+
+    /// The "Always on Top" check item: saved at once, and applied each time the window is shown,
+    /// since the window manager forgets it when the window is hidden.
+    fn add_always_on_top(self: &Rc<Self>) {
+        let saved = self.app.settings.get().always_on_top;
+        let action = gio::SimpleAction::new_stateful("always-on-top", None, &saved.to_variant());
+        let weak = Rc::downgrade(self);
+        action.connect_change_state(move |action, state| {
+            let (Some(this), Some(on)) = (weak.upgrade(), state.and_then(bool::from_variant)) else {
+                return;
+            };
+            action.set_state(&on.to_variant());
+            this.app.settings.update(|values| values.always_on_top = on);
+            keep_above(this.window.upcast_ref(), on);
+        });
+        self.window.add_action(&action);
+        self.window.connect_map(move |window| {
+            keep_above(
+                window.upcast_ref(),
+                action.state().and_then(|state| state.get()).unwrap_or(false),
+            );
+        });
     }
 
     fn on_event(self: &Rc<Self>, event: &Event) {
@@ -892,6 +923,40 @@ impl Window {
             _ => 0.0,
         };
         self.progress.set_fraction(fraction);
+    }
+}
+
+/// Asks the X11 window manager to keep the window above others, or to stop (EWMH
+/// _NET_WM_STATE). Does nothing off X11 or before the window has a surface.
+fn keep_above(window: &gtk::Window, on: bool) {
+    use gdk4_x11::x11::xlib;
+    use std::ffi::c_long;
+    let Ok(display) = WidgetExt::display(window).downcast::<gdk4_x11::X11Display>() else {
+        return;
+    };
+    let Some(surface) = window.surface().and_downcast::<gdk4_x11::X11Surface>() else {
+        return;
+    };
+    let Ok(xlib) = xlib::Xlib::open() else { return };
+    let atom = |name: &str| gdk4_x11::x11_get_xatom_by_name_for_display(&display, name);
+    // SAFETY: the display pointer comes from a live GDK X11 display, and the event is a fully
+    // filled client message that Xlib only reads.
+    unsafe {
+        let xdisplay = display.xdisplay();
+        let mut event = xlib::XEvent::from(xlib::XClientMessageEvent {
+            type_: xlib::ClientMessage,
+            serial: 0,
+            send_event: xlib::True,
+            display: xdisplay,
+            window: surface.xid(),
+            message_type: atom("_NET_WM_STATE"),
+            format: 32,
+            // 1 add or 0 remove, the state, no second state, 1 for a normal application.
+            data: xlib::ClientMessageData::from([c_long::from(on), atom("_NET_WM_STATE_ABOVE") as c_long, 0, 1, 0]),
+        });
+        let mask = xlib::SubstructureRedirectMask | xlib::SubstructureNotifyMask;
+        (xlib.XSendEvent)(xdisplay, display.xrootwindow(), xlib::False, mask, &mut event);
+        (xlib.XFlush)(xdisplay);
     }
 }
 
