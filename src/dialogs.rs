@@ -484,6 +484,17 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, http: &Http) {
     let settings = app.settings.clone();
     lock.connect_active_notify(move |row| settings.update(|values| values.pause_on_lock = row.is_active()));
     playback.add(&lock);
+    let awake = adw::SwitchRow::builder()
+        .title("Keep the computer awake while playing")
+        .subtitle("The screen may still switch off")
+        .active(values.keep_awake)
+        .build();
+    let this = app.clone();
+    awake.connect_active_notify(move |row| {
+        this.settings.update(|values| values.keep_awake = row.is_active());
+        this.emit(Event::State);
+    });
+    playback.add(&awake);
 
     let stations = adw::PreferencesGroup::builder().title("Stations").build();
     let sort = combo("Sort By", "", &SORT_LABELS, position(&SORT_ORDERS, &values.sort));

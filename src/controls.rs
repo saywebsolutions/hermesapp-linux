@@ -1,5 +1,5 @@
-//! The rules behind the volume and station shortcuts, the song notification, the song link and the
-//! screen lock.
+//! The rules behind the volume and station shortcuts, the song notification, the song link, the
+//! screen lock and the suspend block.
 
 use crate::pandora::{Song, Station};
 
@@ -65,6 +65,14 @@ pub fn screen_lock(locked: bool, enabled: bool, playing: bool, paused_by_lock: b
     } else {
         (None, false)
     }
+}
+
+/// Whether to ask the desktop not to suspend (`Some(true)`), take that back (`Some(false)`) or do
+/// nothing (`None`). The block is wanted while music plays with the setting on (`enabled`), and
+/// not once Hermes is quitting; `inhibited` says whether it is held now.
+pub fn keep_awake(enabled: bool, playing: bool, quitting: bool, inhibited: bool) -> Option<bool> {
+    let want = enabled && playing && !quitting;
+    (want != inhibited).then_some(want)
 }
 
 #[cfg(test)]
@@ -217,5 +225,33 @@ mod tests {
     #[test]
     fn a_repeated_lock_keeps_the_mark() {
         assert_eq!(screen_lock(true, true, false, true), (None, true));
+    }
+
+    #[test]
+    fn playing_with_the_setting_on_asks_for_the_block() {
+        assert_eq!(keep_awake(true, true, false, false), Some(true));
+    }
+
+    #[test]
+    fn paused_or_stopped_releases_the_block() {
+        assert_eq!(keep_awake(true, false, false, true), Some(false));
+    }
+
+    #[test]
+    fn with_the_setting_off_nothing_is_asked_and_a_block_is_released() {
+        assert_eq!(keep_awake(false, true, false, false), None);
+        assert_eq!(keep_awake(false, true, false, true), Some(false));
+    }
+
+    #[test]
+    fn quitting_releases_the_block() {
+        assert_eq!(keep_awake(true, true, true, true), Some(false));
+        assert_eq!(keep_awake(true, true, true, false), None);
+    }
+
+    #[test]
+    fn nothing_changes_nothing_is_done() {
+        assert_eq!(keep_awake(true, true, false, true), None);
+        assert_eq!(keep_awake(true, false, false, false), None);
     }
 }

@@ -134,7 +134,7 @@ pub enum Event {
     Stations,
     /// Another song, or none.
     Song,
-    /// Playing, paused or loading changed.
+    /// Playing, paused or loading changed, or Keep awake was switched in Preferences.
     State,
     /// A rating or the history changed.
     Ratings,

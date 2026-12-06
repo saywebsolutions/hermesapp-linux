@@ -65,6 +65,8 @@ libadwaita 1.7; older versions are untested.
   at when Hermes quit (or only selects it, paused there, with Play on
   launch off in Preferences); pauses when the computer suspends, and, if
   switched on in Preferences, when the screen locks, playing again on unlock
+- If switched on in Preferences, keeps the computer from suspending while
+  music plays (the screen may still switch off)
 - Desktop notifications for new songs
 - A tray (StatusNotifier) item with the current song, play/pause, skip,
   ratings and volume by scroll wheel. With a tray, closing the window keeps
@@ -147,6 +149,7 @@ Changed:
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
   stations; what follows the end of a song; what the song notification says; pausing on screen lock;
+  when to block suspend while playing and when to release it;
   checking the proxy settings; what the D-Bus scripting methods answer) are
   tested as functions. The lyrics lookup (the request, and the answers
   found, not found, broken and failed) is tested against a stand-in
@@ -160,7 +163,7 @@ Changed:
   whether it is pending), the history, the stations last played and the volume.
   Saving and reading the Always on Top setting, and offering it only on
   X11, are tested. GStreamer, the window (the toast's Undo button
-  included), the tray, MPRIS, the D-Bus wiring
+  included), the tray, MPRIS, the suspend block itself, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting), and the Copy Link to Song menu
@@ -170,7 +173,8 @@ Changed:
   work.
 - Not yet exercised: the dialogs (the proxy settings and the lyrics
   included), ratings, the shared-station mark, notifications, pause on
-  suspend, pause on screen lock, start at login, Play on launch switched
+  suspend, pause on screen lock, the suspend block while playing (asked
+  of the desktop, and released), start at login, Play on launch switched
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
@@ -250,7 +254,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Quick switch between several accounts (#313)
 - [x] Copy a link to the song (#46)
 - [ ] Find the song on other services (#217, PR 248)
-- [ ] Keep the computer awake while playing (#219, #331)
+- [x] Keep the computer awake while playing (#219, #331)
 - [ ] Show subscriber status (#235)
 - [ ] Export a station's seeds and ratings to a file (#346)
 
