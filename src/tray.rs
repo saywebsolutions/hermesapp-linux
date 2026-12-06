@@ -23,8 +23,8 @@ pub enum Command {
     Dislike,
     Tired,
     Quit,
-    /// Turn the volume up or down by this much.
-    Volume(f64),
+    /// Turn the volume one step up (true) or down.
+    Volume(bool),
     /// A tray appeared or went away.
     Online(bool),
 }
@@ -123,7 +123,7 @@ impl ksni::Tray for Item {
 
     fn scroll(&mut self, delta: i32, orientation: ksni::Orientation) {
         if matches!(orientation, ksni::Orientation::Vertical) && delta != 0 {
-            send(Command::Volume(0.05 * f64::from(delta.signum())));
+            send(Command::Volume(delta > 0));
         }
     }
 
