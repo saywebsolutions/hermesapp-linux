@@ -608,17 +608,19 @@ fn station_info() {
     let (server, client) = loaded();
     server.result(
         "station.getStation",
-        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A" }], "artists": [{ "seedId": "a", "artistName": "B" }] },
+        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A", "musicToken": "S1" }],
+                           "artists": [{ "seedId": "a", "artistName": "B", "musicToken": "R1" }] },
                 "feedback": { "thumbsUp": [{ "feedbackId": "u", "songName": "L", "artistName": "C" }] } }),
     );
-    let entry = |id: &str, song: &str, artist: &str| Entry {
+    let entry = |id: &str, song: &str, artist: &str, music_token: &str| Entry {
         id: id.into(),
         song: song.into(),
         artist: artist.into(),
+        music_token: music_token.into(),
     };
     let info = run(client.fetch_station_info("1")).unwrap();
-    assert_eq!(info.seeds, [entry("s", "S", "A"), entry("a", "", "B")]);
-    assert_eq!(info.likes, [entry("u", "L", "C")]);
+    assert_eq!(info.seeds, [entry("s", "S", "A", "S1"), entry("a", "", "B", "R1")]);
+    assert_eq!(info.likes, [entry("u", "L", "C", "")]);
     assert_eq!(info.dislikes, []);
     assert_eq!(server.last().1["stationToken"], "1");
 }
@@ -626,11 +628,19 @@ fn station_info() {
 #[test]
 fn seeds_feedback_and_tired() {
     let (server, client) = loaded();
-    server.result("station.addMusic", json!({ "seedId": "new", "artistName": "B" }));
+    server.result(
+        "station.addMusic",
+        json!({ "seedId": "new", "artistName": "B", "musicToken": "M9" }),
+    );
     let seed = run(client.add_seed("1", "M9")).unwrap();
     assert_eq!(
-        (seed.id.as_str(), seed.song.as_str(), seed.artist.as_str()),
-        ("new", "", "B")
+        (
+            seed.id.as_str(),
+            seed.song.as_str(),
+            seed.artist.as_str(),
+            seed.music_token.as_str()
+        ),
+        ("new", "", "B", "M9")
     );
     assert_eq!(server.last(), ("station.addMusic".to_string(), server.last().1));
     assert_eq!(
@@ -653,6 +663,20 @@ fn seeds_feedback_and_tired() {
         (server.last().0.as_str(), &server.last().1["trackToken"]),
         ("user.sleepSong", &json!("t"))
     );
+}
+
+#[test]
+fn has_seed_matches_token() {
+    let seed = |id: &str, music_token: &str| Entry {
+        id: id.into(),
+        song: String::new(),
+        artist: "A".into(),
+        music_token: music_token.into(),
+    };
+    let seeds = [seed("a", "R1"), seed("b", "")];
+    assert!(has_seed(&seeds, "R1"));
+    assert!(!has_seed(&seeds, "R2"));
+    assert!(!has_seed(&seeds, ""));
 }
 
 #[test]

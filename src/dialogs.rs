@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::app::{App, Event};
-use crate::pandora::{Entry, SORT_ORDERS, Station};
+use crate::pandora::{Entry, SORT_ORDERS, Station, has_seed};
 use crate::{APP_ID, autostart};
 
 const QUALITIES: [&str; 3] = ["high", "medium", "low"];
@@ -224,6 +224,8 @@ struct Editor {
     likes: adw::PreferencesGroup,
     dislikes: adw::PreferencesGroup,
     status: adw::PreferencesGroup,
+    /// The station's seeds as they are now: loaded, plus added, minus removed.
+    current: RefCell<Vec<Entry>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -264,6 +266,7 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
             .visible(false)
             .build(),
         status: adw::PreferencesGroup::builder().title("Loading…").build(),
+        current: RefCell::default(),
     });
     let page = adw::PreferencesPage::new();
     for group in [&editor.status, &editor.seeds, &editor.likes, &editor.dislikes] {
@@ -284,6 +287,7 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
             Ok(info) => {
                 this.status.set_visible(false);
                 this.seeds.set_visible(true);
+                this.current.replace(info.seeds.clone());
                 for (kind, entries) in [
                     (Kind::Seed, info.seeds),
                     (Kind::Like, info.likes),
@@ -352,7 +356,9 @@ impl Editor {
                 match removed {
                     Ok(()) => {
                         this.group(kind).remove(&row);
-                        if kind != Kind::Seed {
+                        if kind == Kind::Seed {
+                            this.current.borrow_mut().retain(|seed| seed.id != entry.id);
+                        } else {
                             this.app.feedback_deleted(&this.station, &entry);
                         }
                     }
@@ -366,10 +372,16 @@ impl Editor {
     }
 
     fn add_seed(self: &Rc<Self>, music_token: String) {
+        if has_seed(&self.current.borrow(), &music_token) {
+            return self.dialog.add_toast(adw::Toast::new("Already a seed of this station"));
+        }
         let this = self.clone();
         glib::spawn_future_local(async move {
             match this.app.pandora.add_seed(&this.station.token, &music_token).await {
-                Ok(seed) => this.add_row(Kind::Seed, seed),
+                Ok(seed) => {
+                    this.current.borrow_mut().push(seed.clone());
+                    this.add_row(Kind::Seed, seed);
+                }
                 Err(error) => this.error(&error),
             }
         });
