@@ -1,4 +1,4 @@
-//! The rules behind the volume and station shortcuts, and the song notification.
+//! The rules behind the volume and station shortcuts, the song notification and the screen lock.
 
 use crate::pandora::{Song, Station};
 
@@ -41,6 +41,24 @@ pub fn notification(song: &Song) -> (String, String) {
         body.push_str("\n♥ Liked");
     }
     (song.title.clone(), body)
+}
+
+/// What to do when the screen locks (`locked`) or unlocks, with pausing on lock switched on
+/// (`enabled`) or off: the playing state to set (`Some(false)` pauses, `Some(true)` plays, `None`
+/// does nothing), and the new mark of whether the lock paused the music. Only music the lock
+/// paused plays again on unlock, and the mark is cleared once it is used.
+pub fn screen_lock(locked: bool, enabled: bool, playing: bool, paused_by_lock: bool) -> (Option<bool>, bool) {
+    if locked {
+        if enabled && playing {
+            (Some(false), true)
+        } else {
+            (None, paused_by_lock)
+        }
+    } else if enabled && paused_by_lock {
+        (Some(true), false)
+    } else {
+        (None, false)
+    }
 }
 
 #[cfg(test)]
@@ -150,5 +168,34 @@ mod tests {
             notification(&song(1)),
             ("Song".into(), "Artist — Album\n♥ Liked".into())
         );
+    }
+
+    #[test]
+    fn the_lock_pauses_playing_music_and_the_unlock_plays_it_again() {
+        assert_eq!(screen_lock(true, true, true, false), (Some(false), true));
+        assert_eq!(screen_lock(false, true, false, true), (Some(true), false));
+    }
+
+    #[test]
+    fn music_paused_before_the_lock_stays_paused() {
+        assert_eq!(screen_lock(true, true, false, false), (None, false));
+        assert_eq!(screen_lock(false, true, false, false), (None, false));
+    }
+
+    #[test]
+    fn with_the_setting_off_the_lock_and_unlock_do_nothing() {
+        assert_eq!(screen_lock(true, false, true, false), (None, false));
+        assert_eq!(screen_lock(false, false, false, true), (None, false));
+    }
+
+    #[test]
+    fn a_second_unlock_does_not_play() {
+        let (_, mark) = screen_lock(false, true, false, true);
+        assert_eq!(screen_lock(false, true, false, mark), (None, false));
+    }
+
+    #[test]
+    fn a_repeated_lock_keeps_the_mark() {
+        assert_eq!(screen_lock(true, true, false, true), (None, true));
     }
 }

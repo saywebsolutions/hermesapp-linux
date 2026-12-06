@@ -26,6 +26,8 @@ pub struct Values {
     pub last_station: String,
     /// Start the last station playing when Hermes opens; when off it is only selected.
     pub play_on_launch: bool,
+    /// Pause when the screen locks, and play again on unlock if the lock paused it.
+    pub pause_on_lock: bool,
 }
 
 impl Default for Values {
@@ -38,6 +40,7 @@ impl Default for Values {
             volume: 1.0,
             last_station: String::new(),
             play_on_launch: true,
+            pause_on_lock: false,
         }
     }
 }
@@ -59,6 +62,7 @@ impl Values {
         values.notify = saved["notify"].as_bool().unwrap_or(values.notify);
         values.volume = saved["volume"].as_f64().unwrap_or(values.volume);
         values.play_on_launch = saved["play_on_launch"].as_bool().unwrap_or(values.play_on_launch);
+        values.pause_on_lock = saved["pause_on_lock"].as_bool().unwrap_or(values.pause_on_lock);
         values
     }
 }
@@ -222,13 +226,17 @@ pub(crate) mod tests {
             volume: 0.35,
             last_station: "4242".into(),
             play_on_launch: true,
+            pause_on_lock: false,
         };
         assert_eq!(settings.get(), expected);
 
         // A change is on disk at once, in the same layout.
         settings.update(|values| values.last_station = "7".into());
         let saved = fs::read_to_string(&path).unwrap();
-        let written = PYTHON_CONFIG.replace("\"4242\"\n}", "\"7\",\n  \"play_on_launch\": true\n}");
+        let written = PYTHON_CONFIG.replace(
+            "\"4242\"\n}",
+            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false\n}",
+        );
         assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
         assert_eq!(Settings::load(path).get().last_station, "7");
@@ -255,7 +263,7 @@ pub(crate) mod tests {
             Settings::load(path.clone()).get()
         };
         let values = read(
-            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "future": true}"#,
+            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "future": true}"#,
         );
         let expected = Values {
             quality: "low".into(),
@@ -274,6 +282,15 @@ pub(crate) mod tests {
         let path = dir.0.join("config.json");
         Settings::load(path.clone()).update(|values| values.play_on_launch = false);
         assert!(!Settings::load(path).get().play_on_launch);
+    }
+
+    #[test]
+    fn pause_on_lock_is_off_by_default_and_remembered() {
+        assert!(!Values::default().pause_on_lock);
+        let dir = Dir::new("lock");
+        let path = dir.0.join("config.json");
+        Settings::load(path.clone()).update(|values| values.pause_on_lock = true);
+        assert!(Settings::load(path).get().pause_on_lock);
     }
 
     #[test]
