@@ -111,9 +111,10 @@ Changed:
   work.
 - Not yet exercised: the dialogs, ratings, notifications, pause on
   suspend, start at login, and recovery from errors.
-- The release workflow (`.github/workflows/release.yml`) has not run yet:
-  no release exists, and the download has not been tried on a system
-  without Rust.
+- The release workflow ran once, for v0.2.0. Its download passed the
+  checksum, and on a clean Ubuntu 24.04 with only the packages above every
+  library was found and the program started. It has not been used there
+  with a screen: no sign-in, no playing.
 
 ## TODO
 
