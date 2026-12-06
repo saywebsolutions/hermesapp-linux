@@ -44,6 +44,9 @@ pub enum Event {
     Song,
     /// Playing/paused/loading changed.
     State,
+    /// The song played to its end. Nothing follows until the app calls `next` or `pause`; after
+    /// `pause`, `play` goes on with the next song.
+    Ended,
     /// Playback gave up: a message, and Pandora's error code if there was one. `play()` tries
     /// again.
     Failed(String, Option<i64>),
@@ -86,6 +89,8 @@ struct State {
     fetching: Option<String>,
     tries: u32,
     failed_songs: u32,
+    /// The song played to its end.
+    ended: bool,
     /// Where to seek to after a retry.
     resume_at: Option<gst::ClockTime>,
     volume: f64,
@@ -142,7 +147,7 @@ impl Player {
         let watch = bus.add_watch_local(move |_, message| {
             if let Some(player) = weak.upgrade() {
                 match message.view() {
-                    gst::MessageView::Eos(_) => player.next(),
+                    gst::MessageView::Eos(_) => player.on_end(),
                     gst::MessageView::Error(error) => player.on_error(error.error().message()),
                     gst::MessageView::Buffering(buffering) => player.on_buffering(buffering.percent()),
                     gst::MessageView::AsyncDone(_) => player.on_async_done(),
@@ -214,6 +219,7 @@ impl Player {
         if let Ok(mut proxy) = self.audio_proxy.lock() {
             *proxy = settings.audio_proxy();
         }
+        self.state.borrow_mut().ended = false;
         self.bin.set_property("uri", song.url(&settings.quality));
         self.bin.set_property("volume", self.volume().powi(3));
         let _ = self.bin.set_state(if self.playing() {
@@ -290,6 +296,11 @@ impl Player {
             self.state.borrow_mut().loading = false;
             self.emit(Event::State);
         }
+    }
+
+    fn on_end(&self) {
+        self.state.borrow_mut().ended = true;
+        self.emit(Event::Ended);
     }
 
     fn on_buffering(&self, percent: i32) {
@@ -392,7 +403,7 @@ impl Playback for Player {
             return;
         }
         self.state.borrow_mut().playing = true;
-        if self.song().is_none() {
+        if self.song().is_none() || self.state.borrow().ended {
             self.next();
         } else {
             let _ = self.bin.set_state(gst::State::Playing);
