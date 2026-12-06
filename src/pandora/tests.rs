@@ -452,6 +452,7 @@ fn stations_and_sorting() {
     assert_eq!(names("date-asc"), ["Shuffle", "alpha", "Beta"]);
     assert_eq!(names("date-desc"), ["Shuffle", "Beta", "alpha"]);
     assert!(client.station_for_id("3").unwrap().shared);
+    assert!(!client.station_for_id("1").unwrap().shared);
     assert!(client.station_for_id("1").unwrap().allow_rename);
 }
 

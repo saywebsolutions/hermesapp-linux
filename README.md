@@ -110,9 +110,9 @@ Changed:
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
-- Not yet exercised: the dialogs, ratings, notifications, pause on
-  suspend, start at login, Play on launch switched off, and recovery from
-  errors.
+- Not yet exercised: the dialogs, ratings, the shared-station mark,
+  notifications, pause on suspend, start at login, Play on launch switched
+  off, and recovery from errors.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -152,7 +152,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#86, PR 93, PR 273)
 - [ ] Keyboard: volume up/down/mute shortcuts, move between stations
       (#138, PR 29, PR 30, PR 139)
-- [ ] Mark shared stations in the list (#84)
+- [x] Mark shared stations in the list (#84)
 - [x] Station editor: sort seeds and ratings by name or date
       (#266, #305, #310, #333)
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
