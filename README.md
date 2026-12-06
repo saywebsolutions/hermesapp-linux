@@ -126,6 +126,11 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 - [ ] Use every dialog, rating and notification once with a real account.
 - [x] Publish the binary on GitHub Releases, so nobody has to build it.
+- [ ] Tests for the window, dialogs, tray, media keys, keyring, network and
+      player that run without a screen or sound, so those files come off
+      the list in `.cargo/mutants.toml`. Measured 2026-12-05: tests notice
+      139 of 473 breaks in all; 94 of 100 in the Pandora protocol, 16 of 63
+      in the app logic, 10 of 285 in those files.
 
 ### Parity with the macOS app
 

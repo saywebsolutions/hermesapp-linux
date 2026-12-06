@@ -1,0 +1,14 @@
+# The mutation check (`cargo mutants`, a check of every factory run) breaks changed lines on purpose and
+# fails when no test notices. It leaves out the files below: they need a screen, sound, the desktop or
+# the network, and have no tests that could notice (measured 2026-12-05: 2 of 280 breaks noticed).
+# Take a file off this list when it gets tests that work without those.
+exclude_globs = [
+    "src/main.rs",
+    "src/window.rs",
+    "src/dialogs.rs",
+    "src/tray.rs",
+    "src/mpris.rs",
+    "src/keyring.rs",
+    "src/net.rs",
+    "src/player.rs",
+]

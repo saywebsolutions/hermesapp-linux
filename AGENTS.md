@@ -15,6 +15,7 @@ These come before everything else.
 ## Commands
 
 - `make check` is what a change has to pass: formatting, clippy without warnings, and the tests.
+- A factory run also breaks the lines you changed, one at a time, and fails when no test notices (`cargo mutants`, set up in `.cargo/mutants.toml`). So a test must fail when the behaviour it is about breaks: test what the change does, not that the code runs. More tests do not help; a test that would catch the break does.
 - `make run` starts the application; `make install` puts it in `~/.local`.
 
 ## Rules
