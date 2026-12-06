@@ -67,6 +67,7 @@ libadwaita 1.7; older versions are untested.
 - MPRIS: media keys, desktop media controls, `playerctl`
 - An HTTP or SOCKS proxy in Preferences for the Pandora calls and album
   art, and optionally the audio; without one the system proxy applies
+- Always on top, in the main menu (X11 only; Wayland does not allow it)
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -138,8 +139,10 @@ Changed:
   song), signing in and out, ratings, tired, the station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history and the volume.
-  GStreamer, the window, the tray, MPRIS and the D-Bus wiring of the
-  scripting interface have no automated tests.
+  Saving and reading the Always on Top setting, and offering it only on
+  X11, are tested. GStreamer, the window, the tray, MPRIS, the D-Bus wiring
+  of the scripting interface, and the Always on Top menu item and its X11
+  effect (_NET_WM_STATE_ABOVE) have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -147,8 +150,8 @@ Changed:
   the shared-station mark, notifications, pause on suspend, pause on screen
   lock, start at login, Play on launch switched off, resuming the saved
   song and its position (or falling back to a new song when its stream has
-  expired), recovery from errors, and the D-Bus scripting interface on a
-  real bus. No traffic has gone through a real HTTP or SOCKS proxy, for the
+  expired), recovery from errors, the D-Bus scripting interface on a
+  real bus, and Always on Top (on X11, and its absence on Wayland). No traffic has gone through a real HTTP or SOCKS proxy, for the
   Pandora calls or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
@@ -201,7 +204,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Larger view of the album art (PR 142, PR 360)
 - [x] Scripting: read the current song and station list, and switch
       station, over D-Bus (#23, #157, #174)
-- [ ] Always on top (#105); X11 only, Wayland does not allow it
+- [x] Always on top (#105); X11 only, Wayland does not allow it
 
 ### Requested upstream, never built
 
