@@ -52,7 +52,8 @@ libadwaita 1.7; older versions are untested.
 - Sign in; the password is kept in the desktop keyring (Secret Service)
 - Stations: list, filter, sort, play, create (search or genre), rename, delete
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
-- Play, pause, skip, like, dislike, "tired of this song", volume
+- Play, pause, skip, like, dislike, "tired of this song" (with Undo for
+  5 seconds before Pandora is told), volume
 - Stop or quit after the current song, in the More menu; choosing it again,
   or skipping the song, takes it back
 - History of the last 20 songs, with ratings and links to Pandora
@@ -144,12 +145,15 @@ Changed:
   found, not found, broken and failed) is tested against a stand-in
   server. The app logic is tested with a stand-in player, keyring and
   Pandora server: start-up (the last station and the saved
-  song), signing in and out, ratings, tired, stop or quit after the
-  current song, the station actions, switching
+  song), signing in and out, ratings, tired and its undo (what is sent
+  to Pandora and when: no undo, undo, a second tired while the first waits,
+  quitting while one waits), stop or quit after the current song, the
+  station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history and the volume.
   Saving and reading the Always on Top setting, and offering it only on
-  X11, are tested. GStreamer, the window, the tray, MPRIS, the D-Bus wiring
+  X11, are tested. GStreamer, the window (the toast's Undo button
+  included), the tray, MPRIS, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting) have no automated tests.
@@ -232,7 +236,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#189, #206)
 - [ ] Cache album art on disk (#179)
 - [ ] Skip songs heard within the last few plays (#356)
-- [ ] Make "tired of this song" harder to trigger by accident: undo
+- [x] Make "tired of this song" harder to trigger by accident: undo
       toast or no default shortcut (#352)
 - [ ] Compact window mode (#323)
 - [ ] Quick switch between several accounts (#313)
