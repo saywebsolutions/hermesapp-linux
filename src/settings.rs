@@ -28,6 +28,12 @@ pub struct Values {
     pub play_on_launch: bool,
     /// Pause when the screen locks, and play again on unlock if the lock paused it.
     pub pause_on_lock: bool,
+    /// One of [`PROXY_KINDS`]; "none" uses the system proxy configuration.
+    pub proxy_kind: String,
+    pub proxy_host: String,
+    pub proxy_port: Option<u16>,
+    /// Send the audio through the proxy too, not only the Pandora calls.
+    pub proxy_audio: bool,
 }
 
 impl Default for Values {
@@ -41,6 +47,10 @@ impl Default for Values {
             last_station: String::new(),
             play_on_launch: true,
             pause_on_lock: false,
+            proxy_kind: "none".to_string(),
+            proxy_host: String::new(),
+            proxy_port: None,
+            proxy_audio: false,
         }
     }
 }
@@ -63,7 +73,56 @@ impl Values {
         values.volume = saved["volume"].as_f64().unwrap_or(values.volume);
         values.play_on_launch = saved["play_on_launch"].as_bool().unwrap_or(values.play_on_launch);
         values.pause_on_lock = saved["pause_on_lock"].as_bool().unwrap_or(values.pause_on_lock);
+        text("proxy_kind", &mut values.proxy_kind);
+        text("proxy_host", &mut values.proxy_host);
+        values.proxy_port = saved["proxy_port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port != 0);
+        values.proxy_audio = saved["proxy_audio"].as_bool().unwrap_or(values.proxy_audio);
         values
+    }
+
+    /// The saved proxy as a URI. `None` for no proxy of our own, so the system one applies; that
+    /// includes a hand-edited proxy that does not pass [`proxy_uri`].
+    pub fn proxy(&self) -> Option<String> {
+        let port = self.proxy_port.map(|port| port.to_string()).unwrap_or_default();
+        proxy_uri(&self.proxy_kind, &self.proxy_host, &port).ok().flatten()
+    }
+
+    /// The proxy for the audio: [`Values::proxy`] when "audio too" is on.
+    pub fn audio_proxy(&self) -> Option<String> {
+        self.proxy().filter(|_| self.proxy_audio)
+    }
+}
+
+/// The values of [`Values::proxy_kind`].
+pub const PROXY_KINDS: [&str; 3] = ["none", "http", "socks"];
+
+/// The proxy URI for a kind, host and port as entered, or why they do not make one. "none" is
+/// `Ok(None)`: no proxy of our own.
+pub fn proxy_uri(kind: &str, host: &str, port: &str) -> Result<Option<String>, String> {
+    let scheme = match kind {
+        "none" => return Ok(None),
+        "http" => "http",
+        "socks" => "socks5",
+        _ => return Err(format!("Unknown proxy kind \"{kind}\".")),
+    };
+    let host = host.trim();
+    let host = if let Ok(address) = host.parse::<std::net::Ipv6Addr>() {
+        format!("[{address}]")
+    } else if host.is_empty() {
+        return Err("The proxy host is empty.".to_string());
+    } else if host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        host.to_string()
+    } else {
+        return Err(
+            "The proxy host may hold only letters, digits, dots and dashes, or be an IPv6 address.".to_string(),
+        );
+    };
+    match port.trim().parse::<u16>() {
+        Ok(port) if port != 0 => Ok(Some(format!("{scheme}://{host}:{port}"))),
+        _ => Err("The proxy port must be a number from 1 to 65535.".to_string()),
     }
 }
 
@@ -227,6 +286,10 @@ pub(crate) mod tests {
             last_station: "4242".into(),
             play_on_launch: true,
             pause_on_lock: false,
+            proxy_kind: "none".into(),
+            proxy_host: String::new(),
+            proxy_port: None,
+            proxy_audio: false,
         };
         assert_eq!(settings.get(), expected);
 
@@ -235,7 +298,7 @@ pub(crate) mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         let written = PYTHON_CONFIG.replace(
             "\"4242\"\n}",
-            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false\n}",
+            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false\n}",
         );
         assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
@@ -263,7 +326,8 @@ pub(crate) mod tests {
             Settings::load(path.clone()).get()
         };
         let values = read(
-            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "future": true}"#,
+            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "future": true,
+                "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on"}"#,
         );
         let expected = Values {
             quality: "low".into(),
@@ -291,6 +355,97 @@ pub(crate) mod tests {
         let path = dir.0.join("config.json");
         Settings::load(path.clone()).update(|values| values.pause_on_lock = true);
         assert!(Settings::load(path).get().pause_on_lock);
+    }
+
+    #[test]
+    fn the_proxy_is_read_and_remembered() {
+        let dir = Dir::new("proxy");
+        let path = dir.0.join("config.json");
+        let read = |content: &str| {
+            fs::write(&path, content).unwrap();
+            Settings::load(path.clone()).get()
+        };
+        let values = read(
+            r#"{"quality": "low", "proxy_kind": "socks", "proxy_host": "p.example", "proxy_port": 1080, "proxy_audio": true}"#,
+        );
+        assert_eq!(values.quality, "low");
+        assert_eq!(values.proxy(), Some("socks5://p.example:1080".to_string()));
+        assert_eq!(values.audio_proxy(), values.proxy());
+        // A port out of range is no port.
+        for port in ["0", "65536", "-1", "80.5"] {
+            let values = read(&format!(r#"{{"proxy_port": {port}}}"#));
+            assert_eq!(values.proxy_port, None, "{port}");
+        }
+        assert_eq!(read(r#"{"proxy_port": 65535}"#).proxy_port, Some(65535));
+        assert_eq!(read(r#"{"proxy_port": 1}"#).proxy_port, Some(1));
+
+        let settings = Settings::load(dir.0.join("saved.json"));
+        settings.update(|values| {
+            values.proxy_kind = "http".into();
+            values.proxy_host = "10.0.0.1".into();
+            values.proxy_port = Some(3128);
+        });
+        let values = Settings::load(dir.0.join("saved.json")).get();
+        assert_eq!(values.proxy(), Some("http://10.0.0.1:3128".to_string()));
+        // Audio goes through it only when asked.
+        assert_eq!(values.audio_proxy(), None);
+    }
+
+    #[test]
+    fn a_proxy_that_does_not_check_out_is_no_proxy() {
+        let values = Values {
+            proxy_kind: "http".into(),
+            proxy_host: "bad host".into(),
+            proxy_port: Some(8080),
+            proxy_audio: true,
+            ..Values::default()
+        };
+        assert_eq!(values.proxy(), None);
+        assert_eq!(values.audio_proxy(), None);
+        let values = Values {
+            proxy_host: "ok".into(),
+            proxy_port: None,
+            ..values
+        };
+        assert_eq!(values.proxy(), None);
+        assert_eq!(Values::default().proxy(), None);
+    }
+
+    #[test]
+    fn proxy_uris() {
+        let uri = |kind, host, port| proxy_uri(kind, host, port);
+        assert_eq!(uri("none", "", ""), Ok(None));
+        assert_eq!(uri("none", "bad host", "x"), Ok(None));
+        assert_eq!(
+            uri("http", " proxy.example.com ", " 8080 "),
+            Ok(Some("http://proxy.example.com:8080".into()))
+        );
+        assert_eq!(
+            uri("socks", "127.0.0.1", "1080"),
+            Ok(Some("socks5://127.0.0.1:1080".into()))
+        );
+        assert_eq!(uri("http", "my-proxy", "1"), Ok(Some("http://my-proxy:1".into())));
+        assert_eq!(uri("socks", "::1", "65535"), Ok(Some("socks5://[::1]:65535".into())));
+        assert_eq!(uri("http", "fe80::1", "80"), Ok(Some("http://[fe80::1]:80".into())));
+
+        let error = |kind, host, port| uri(kind, host, port).unwrap_err();
+        assert_eq!(error("ftp", "h", "1"), "Unknown proxy kind \"ftp\".");
+        for host in ["", "  "] {
+            assert_eq!(error("http", host, "8080"), "The proxy host is empty.", "{host:?}");
+        }
+        for host in ["a b", "a/b", "http://a", "a:80", "[::1]", "ä.example", "a_b"] {
+            assert!(
+                error("socks", host, "8080").starts_with("The proxy host may hold only"),
+                "{host}"
+            );
+        }
+        for port in ["", " ", "x", "8o", "0", "65536", "-1", "80.0"] {
+            assert_eq!(
+                error("http", "h", port),
+                "The proxy port must be a number from 1 to 65535.",
+                "{port:?}"
+            );
+        }
     }
 
     #[test]

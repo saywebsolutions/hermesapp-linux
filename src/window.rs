@@ -44,8 +44,8 @@ fn menu_item(text: &str, action: &str, target: &glib::Variant) -> gio::MenuItem 
 
 pub struct Window {
     app: Rc<App>,
-    /// Fetches the album art.
-    http: Http,
+    /// Fetches the album art. It shares its session, and so its proxy, with the Pandora client.
+    pub http: Http,
     pub window: adw::ApplicationWindow,
     root: gtk::Stack,
     toasts: adw::ToastOverlay,

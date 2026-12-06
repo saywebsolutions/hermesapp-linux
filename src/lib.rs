@@ -12,6 +12,7 @@ pub mod mpris;
 pub mod net;
 pub mod pandora;
 pub mod player;
+pub mod scripting;
 pub mod settings;
 pub mod tray;
 pub mod window;

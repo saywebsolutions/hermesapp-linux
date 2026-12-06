@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gst::prelude::*;
 use gtk::glib;
@@ -97,6 +98,8 @@ pub struct Player {
     state: RefCell<State>,
     listener: RefCell<Option<Rc<dyn Fn(Event)>>>,
     watch: RefCell<Option<gst::bus::BusWatchGuard>>,
+    /// The proxy for the audio, read by the source-setup handler on a GStreamer thread.
+    audio_proxy: Arc<Mutex<Option<String>>>,
 }
 
 impl Player {
@@ -109,6 +112,17 @@ impl Player {
             "video-sink",
             gst::ElementFactory::make("fakesink").build().map_err(missing)?,
         );
+        // With no proxy of its own the source uses the system one, as before.
+        let audio_proxy = Arc::new(Mutex::new(None::<String>));
+        let proxy = audio_proxy.clone();
+        bin.connect("source-setup", false, move |args| {
+            let source = args[1].get::<gst::Element>().ok()?;
+            let proxy = proxy.lock().ok()?.clone()?;
+            if source.has_property("proxy") {
+                source.set_property("proxy", proxy);
+            }
+            None
+        });
         let state = RefCell::new(State {
             volume: 1.0,
             ..Default::default()
@@ -120,6 +134,7 @@ impl Player {
             state,
             listener: RefCell::default(),
             watch: RefCell::default(),
+            audio_proxy,
         });
 
         let weak = Rc::downgrade(&player);
@@ -195,7 +210,11 @@ impl Player {
     fn start(&self) {
         let Some(song) = self.song() else { return };
         let _ = self.bin.set_state(gst::State::Null);
-        self.bin.set_property("uri", song.url(&self.settings.get().quality));
+        let settings = self.settings.get();
+        if let Ok(mut proxy) = self.audio_proxy.lock() {
+            *proxy = settings.audio_proxy();
+        }
+        self.bin.set_property("uri", song.url(&settings.quality));
         self.bin.set_property("volume", self.volume().powi(3));
         let _ = self.bin.set_state(if self.playing() {
             gst::State::Playing

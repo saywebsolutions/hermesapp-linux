@@ -15,6 +15,7 @@ use crate::pandora::{
     Station, Transport, system_clock,
 };
 use crate::player::{self, Playback, Player};
+use crate::scripting;
 use crate::settings::{self, NowPlaying, Settings};
 
 const HISTORY_LIMIT: usize = 20;
@@ -378,6 +379,14 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         self.player.set_station(Some(station), true);
         self.player.play(); // same station again: just make sure it plays
         self.emit(Event::Screen);
+    }
+
+    /// Plays the station with id or name `wanted` (see [`scripting::find_station`]). With none,
+    /// changes nothing and says what was asked for.
+    pub fn switch_station(self: &Rc<Self>, wanted: &str) -> Result<(), String> {
+        let station = scripting::find_station(&self.pandora.stations(), wanted);
+        self.play(station.ok_or_else(|| format!("No station {wanted:?}"))?);
+        Ok(())
     }
 
     pub fn create_station(self: &Rc<Self>, music_token: String) {
@@ -1325,6 +1334,35 @@ mod tests {
             assert!(f.player().calls.borrow().is_empty());
             assert_eq!(f.app.settings.get().last_station, "1");
             assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    #[test]
+    fn switches_to_a_station_by_id_or_name_and_saves_it_as_the_last() {
+        for wanted in ["1", "Beta"] {
+            launched("switch-station", "", true, None, |f| {
+                assert_eq!(f.app.switch_station(wanted), Ok(()));
+                assert_eq!(
+                    *f.player().calls.borrow(),
+                    [Call::SetStation(Some("1".to_string()), true), Call::Play],
+                    "{wanted}"
+                );
+                assert_eq!(
+                    f.player().station().map(|station| station.station_id),
+                    Some("1".to_string())
+                );
+                assert_eq!(f.app.settings.get().last_station, "1");
+            });
+        }
+    }
+
+    #[test]
+    fn an_unknown_station_changes_nothing() {
+        launched("switch-unknown", "", true, None, |f| {
+            assert_eq!(f.app.switch_station("Blues"), Err("No station \"Blues\"".to_string()));
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.player().station(), None);
+            assert_eq!(f.app.settings.get().last_station, "");
         });
     }
 

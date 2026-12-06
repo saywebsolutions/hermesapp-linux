@@ -65,6 +65,8 @@ libadwaita 1.7; older versions are untested.
 - Start at login, hidden in the tray (a switch in Preferences, or
   `hermes --hidden`)
 - MPRIS: media keys, desktop media controls, `playerctl`
+- An HTTP or SOCKS proxy in Preferences for the Pandora calls and album
+  art, and optionally the audio; without one the system proxy applies
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -88,14 +90,33 @@ dislike, Ctrl+T tired, Ctrl+Up volume up, Ctrl+Down volume down, Ctrl+M
 mute, Ctrl+Page Down next station, Ctrl+Page Up previous station, Ctrl+N
 new station, Ctrl+, preferences, Ctrl+Q quit.
 
+Scripts can also read the song and the stations, and switch station, over
+D-Bus: the interface `org.hermesapp.Hermes` at `/org/hermesapp/Hermes`, on
+the application's bus name `org.hermesapp.Hermes`.
+
+    gdbus call --session --dest org.hermesapp.Hermes \
+        --object-path /org/hermesapp/Hermes --method org.hermesapp.Hermes.CurrentSong
+    gdbus call --session --dest org.hermesapp.Hermes \
+        --object-path /org/hermesapp/Hermes --method org.hermesapp.Hermes.Stations
+    gdbus call --session --dest org.hermesapp.Hermes \
+        --object-path /org/hermesapp/Hermes --method org.hermesapp.Hermes.PlayStation 'Jazz Radio'
+
+- `CurrentSong` gives `title`, `artist`, `album`, `station` and `rating`
+  (`liked`, `disliked` or `none`) of the song playing or paused; nothing
+  with no song.
+- `Stations` gives (id, name) of each station, in the window's order;
+  nothing before sign-in.
+- `PlayStation` plays the station with that id, else with exactly that
+  name. With neither, it answers the error
+  `org.hermesapp.Hermes.Error.UnknownStation` and playback does not change.
+
 ## Differences from the macOS app
 
 Not ported:
 
 - Last.fm scrobbling
-- Proxy settings (the system proxy configuration is used)
-- AppleScript and Growl, replaced by MPRIS, application actions and
-  desktop notifications
+- AppleScript and Growl, replaced by MPRIS, application actions, the
+  `org.hermesapp.Hermes` D-Bus interface and desktop notifications
 
 Changed:
 
@@ -110,21 +131,25 @@ Changed:
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what the song notification says; pausing on screen lock) are
+  stations; what the song notification says; pausing on screen lock;
+  checking the proxy settings; what the D-Bus scripting methods answer) are
   tested as functions. The app logic is tested with a stand-in player,
   keyring and Pandora server: start-up (the last station and the saved
-  song), signing in and out, ratings, tired, the station actions, failures
-  and retry (the automatic retry only as far as whether it is pending), the
-  history and the volume.
-  GStreamer, the window, the tray and MPRIS have no automated tests.
+  song), signing in and out, ratings, tired, the station actions, switching
+  station by script, failures and retry (the automatic retry only as far as
+  whether it is pending), the history and the volume.
+  GStreamer, the window, the tray, MPRIS and the D-Bus wiring of the
+  scripting interface have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
-- Not yet exercised: the dialogs, ratings, the shared-station mark,
-  notifications, pause on suspend, pause on screen lock, start at login,
-  Play on launch switched off, resuming the saved song and its position (or
-  falling back to a new song when its stream has expired), and recovery
-  from errors.
+- Not yet exercised: the dialogs (the proxy settings included), ratings,
+  the shared-station mark, notifications, pause on suspend, pause on screen
+  lock, start at login, Play on launch switched off, resuming the saved
+  song and its position (or falling back to a new song when its stream has
+  expired), recovery from errors, and the D-Bus scripting interface on a
+  real bus. No traffic has gone through a real HTTP or SOCKS proxy, for the
+  Pandora calls or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -161,7 +186,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#135, #154, PR 141, PR 155)
 - [ ] Last.fm scrobbling: scrobble, "now playing", love liked tracks,
       only-scrobble-liked option (#1, #40, #49, PR 39, PR 45)
-- [ ] Proxy preferences: HTTP and SOCKS, optionally for audio too
+- [x] Proxy preferences: HTTP and SOCKS, optionally for audio too
       (#48, #94, #192, PR 290)
 - [x] Resume the same song and position after a restart
 - [x] Notifications: Skip button, show whether the song is liked
@@ -174,7 +199,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
 - [x] Larger view of the album art (PR 142, PR 360)
-- [ ] Scripting: read the current song and station list, and switch
+- [x] Scripting: read the current song and station list, and switch
       station, over D-Bus (#23, #157, #174)
 - [ ] Always on top (#105); X11 only, Wayland does not allow it
 
