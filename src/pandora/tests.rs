@@ -608,19 +608,23 @@ fn station_info() {
     let (server, client) = loaded();
     server.result(
         "station.getStation",
-        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A", "musicToken": "S1" }],
+        json!({ "music": { "songs": [{ "seedId": "s", "songName": "S", "artistName": "A", "musicToken": "S1", "dateCreated": { "time": 500 } }],
                            "artists": [{ "seedId": "a", "artistName": "B", "musicToken": "R1" }] },
-                "feedback": { "thumbsUp": [{ "feedbackId": "u", "songName": "L", "artistName": "C" }] } }),
+                "feedback": { "thumbsUp": [{ "feedbackId": "u", "songName": "L", "artistName": "C", "dateCreated": { "time": 700 } }] } }),
     );
-    let entry = |id: &str, song: &str, artist: &str, music_token: &str| Entry {
+    let entry = |id: &str, song: &str, artist: &str, music_token: &str, created: i64| Entry {
         id: id.into(),
         song: song.into(),
         artist: artist.into(),
         music_token: music_token.into(),
+        created,
     };
     let info = run(client.fetch_station_info("1")).unwrap();
-    assert_eq!(info.seeds, [entry("s", "S", "A", "S1"), entry("a", "", "B", "R1")]);
-    assert_eq!(info.likes, [entry("u", "L", "C", "")]);
+    assert_eq!(
+        info.seeds,
+        [entry("s", "S", "A", "S1", 500), entry("a", "", "B", "R1", 0)]
+    );
+    assert_eq!(info.likes, [entry("u", "L", "C", "", 700)]);
     assert_eq!(info.dislikes, []);
     assert_eq!(server.last().1["stationToken"], "1");
 }
@@ -630,7 +634,7 @@ fn seeds_feedback_and_tired() {
     let (server, client) = loaded();
     server.result(
         "station.addMusic",
-        json!({ "seedId": "new", "artistName": "B", "musicToken": "M9" }),
+        json!({ "seedId": "new", "artistName": "B", "musicToken": "M9", "dateCreated": { "time": 900 } }),
     );
     let seed = run(client.add_seed("1", "M9")).unwrap();
     assert_eq!(
@@ -642,6 +646,7 @@ fn seeds_feedback_and_tired() {
         ),
         ("new", "", "B", "M9")
     );
+    assert_eq!(seed.created, 900);
     assert_eq!(server.last(), ("station.addMusic".to_string(), server.last().1));
     assert_eq!(
         (&server.last().1["stationToken"], &server.last().1["musicToken"]),
@@ -672,11 +677,40 @@ fn has_seed_matches_token() {
         song: String::new(),
         artist: "A".into(),
         music_token: music_token.into(),
+        created: 0,
     };
     let seeds = [seed("a", "R1"), seed("b", "")];
     assert!(has_seed(&seeds, "R1"));
     assert!(!has_seed(&seeds, "R2"));
     assert!(!has_seed(&seeds, ""));
+}
+
+#[test]
+fn sort_entries_orders() {
+    let entry = |id: &str, song: &str, artist: &str, created: i64| Entry {
+        id: id.into(),
+        song: song.into(),
+        artist: artist.into(),
+        music_token: String::new(),
+        created,
+    };
+    // By title "beta", "Alpha" (an artist seed), "Charlie"; by artist the order would differ,
+    // and so would a case-sensitive one or the order given.
+    let entries = [
+        entry("x", "beta", "Zed", 100),
+        entry("y", "", "Alpha", 300),
+        entry("z", "Charlie", "Able", 200),
+    ];
+    let ids = |order: &str| -> Vec<String> {
+        sort_entries(&entries, order)
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    };
+    assert_eq!(ids("name-asc"), ["y", "x", "z"]);
+    assert_eq!(ids("name-desc"), ["z", "x", "y"]);
+    assert_eq!(ids("date-asc"), ["x", "z", "y"]);
+    assert_eq!(ids("date-desc"), ["y", "z", "x"]);
 }
 
 #[test]

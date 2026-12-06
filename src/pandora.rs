@@ -337,15 +337,14 @@ impl Station {
 
 pub const SORT_ORDERS: [&str; 4] = ["date-asc", "date-desc", "name-asc", "name-desc"];
 
-/// Sorted copy; Shuffle (QuickMix) always stays on top.
-pub fn sort_stations(stations: &[Station], order: &str) -> Vec<Station> {
-    let (mut sorted, mut rest): (Vec<Station>, Vec<Station>) =
-        stations.iter().cloned().partition(|station| station.is_quickmix);
-    rest.sort_by(|a, b| {
+/// Sorts in place by one of `SORT_ORDERS`; `key` gives an item's name and date.
+fn sort_in<T>(items: &mut [T], order: &str, key: impl Fn(&T) -> (&str, i64)) {
+    items.sort_by(|a, b| {
+        let ((a_name, a_date), (b_name, b_date)) = (key(a), key(b));
         let ordering = if order.starts_with("name") {
-            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+            a_name.to_lowercase().cmp(&b_name.to_lowercase())
         } else {
-            a.created.cmp(&b.created)
+            a_date.cmp(&b_date)
         };
         if order.ends_with("desc") {
             ordering.reverse()
@@ -353,7 +352,21 @@ pub fn sort_stations(stations: &[Station], order: &str) -> Vec<Station> {
             ordering
         }
     });
+}
+
+/// Sorted copy; Shuffle (QuickMix) always stays on top.
+pub fn sort_stations(stations: &[Station], order: &str) -> Vec<Station> {
+    let (mut sorted, mut rest): (Vec<Station>, Vec<Station>) =
+        stations.iter().cloned().partition(|station| station.is_quickmix);
+    sort_in(&mut rest, order, |station| (&station.name, station.created));
     sorted.append(&mut rest);
+    sorted
+}
+
+/// Sorted copy of seeds or ratings, by title or by date added.
+pub fn sort_entries(entries: &[Entry], order: &str) -> Vec<Entry> {
+    let mut sorted = entries.to_vec();
+    sort_in(&mut sorted, order, |entry| (entry.title(), entry.created));
     sorted
 }
 
@@ -367,6 +380,8 @@ pub struct Entry {
     pub artist: String,
     /// The token that made the seed; empty for likes and dislikes, or when Pandora leaves it out.
     pub music_token: String,
+    /// When it was added, in milliseconds since the epoch; 0 when Pandora leaves it out.
+    pub created: i64,
 }
 
 /// Whether a music token is already one of these seeds. An empty token never matches.
@@ -381,7 +396,13 @@ impl Entry {
             song: text(entry, "songName"),
             artist: text(entry, "artistName"),
             music_token: text(entry, "musicToken"),
+            created: integer(&entry["dateCreated"]["time"]),
         }
+    }
+
+    /// What its row shows as the title: the song, or the artist for an artist seed.
+    pub fn title(&self) -> &str {
+        if self.song.is_empty() { &self.artist } else { &self.song }
     }
 }
 
