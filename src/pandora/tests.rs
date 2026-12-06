@@ -18,7 +18,7 @@ fn run<F: Future>(future: F) -> F::Output {
 
 /// Speaks enough of the protocol to check what the client sends.
 #[derive(Default)]
-struct FakeServer {
+pub(crate) struct FakeServer {
     subscriber: bool,
     /// (method, body)
     calls: RefCell<Vec<(String, Value)>>,
@@ -58,7 +58,7 @@ impl FakeServer {
         self.calls.borrow().last().cloned().unwrap()
     }
 
-    fn result(&self, method: &'static str, result: Value) {
+    pub(crate) fn result(&self, method: &'static str, result: Value) {
         self.results.borrow_mut().insert(method, result);
     }
 
@@ -163,7 +163,7 @@ fn logged_in(server: &Rc<FakeServer>) -> Client {
     client
 }
 
-fn server() -> Rc<FakeServer> {
+pub(crate) fn server() -> Rc<FakeServer> {
     Rc::new(FakeServer::default())
 }
 

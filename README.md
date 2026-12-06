@@ -109,8 +109,10 @@ Changed:
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations) are tested as functions. GStreamer,
-  the window, the tray and MPRIS have no automated tests.
+  stations) are tested as functions. The app logic is tested with a
+  stand-in player, keyring and Pandora server: what happens to the last
+  station at start-up. GStreamer, the window, the tray and MPRIS have no
+  automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -132,7 +134,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 - [ ] Use every dialog, rating and notification once with a real account.
 - [x] Publish the binary on GitHub Releases, so nobody has to build it.
-- [ ] Make the app logic testable: let a test build an `App` with a
+- [x] Make the app logic testable: let a test build an `App` with a
       stand-in player and a stand-in Pandora. Found on pull request 6: no
       test could notice its start-up code breaking.
 - [ ] By hand, once the line above is done: take `src/app.rs` off the list
