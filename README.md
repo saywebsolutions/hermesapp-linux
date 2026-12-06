@@ -7,6 +7,27 @@ Pandora client. Not affiliated with or endorsed by Pandora.
 Written in Rust with GTK 4, libadwaita and GStreamer. Pandora itself only
 works from the United States, and you need a Pandora account.
 
+## Download
+
+Each [release](https://github.com/saywebsolutions/hermesapp-linux/releases)
+has a build for x86_64 Linux, made on Ubuntu 24.04. It runs on Ubuntu 24.04
+or newer, and on other systems whose libraries are at least as new. It
+needs (Debian/Ubuntu names):
+
+    sudo apt install libgtk-4-1 libadwaita-1-0 libsoup-3.0-0 libsecret-1-0 \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+
+Download `hermes-<version>-linux-x86_64.tar.gz` and `SHA256SUMS` into one
+folder, then check and unpack it:
+
+    sha256sum -c SHA256SUMS
+    tar -xzf hermes-*-linux-x86_64.tar.gz
+
+Run it in place with `hermes-*-linux-x86_64/bin/hermes`, or install it into
+`~/.local` (binary, desktop entry, icons):
+
+    tar -xzf hermes-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+
 ## Build and run
 
 To build (Debian/Ubuntu names), a Rust toolchain (`cargo`) and:
@@ -90,6 +111,9 @@ Changed:
   work.
 - Not yet exercised: the dialogs, ratings, notifications, pause on
   suspend, start at login, and recovery from errors.
+- The release workflow (`.github/workflows/release.yml`) has not run yet:
+  no release exists, and the download has not been tried on a system
+  without Rust.
 
 ## TODO
 
