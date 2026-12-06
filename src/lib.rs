@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod controls;
 pub mod dialogs;
 pub mod keyring;
+pub mod lyrics;
 pub mod mpris;
 pub mod net;
 pub mod pandora;

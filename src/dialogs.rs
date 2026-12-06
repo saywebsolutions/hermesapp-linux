@@ -1,4 +1,4 @@
-//! Dialogs: search, station editor, preferences, the album art and small prompts.
+//! Dialogs: search, station editor, preferences, the album art, lyrics and small prompts.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,8 +7,9 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::app::{App, Event};
+use crate::lyrics::{lookup, shown};
 use crate::net::Http;
-use crate::pandora::{Entry, SORT_ORDERS, Station, StationInfo, has_seed, sort_entries};
+use crate::pandora::{Entry, SORT_ORDERS, Song, Station, StationInfo, has_seed, sort_entries};
 use crate::settings::{PROXY_KINDS, proxy_uri};
 use crate::{APP_ID, autostart};
 
@@ -589,6 +590,37 @@ pub fn art(parent: &impl IsA<gtk::Widget>, art: &gdk::Paintable) {
     });
     picture.add_controller(click);
     dialog.present(Some(parent));
+}
+
+/// The lyrics of `song`, looked up when the dialog opens, as plain text that can be selected.
+pub fn lyrics(parent: &impl IsA<gtk::Widget>, http: &Http, song: &Song) {
+    let text = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .left_margin(18)
+        .right_margin(18)
+        .top_margin(12)
+        .bottom_margin(18)
+        .build();
+    text.buffer().set_text("Looking up lyrics…");
+    let scrolled = gtk::ScrolledWindow::builder()
+        .child(&text)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let view = adw::ToolbarView::builder().content(&scrolled).build();
+    view.add_top_bar(&adw::HeaderBar::new());
+    adw::Dialog::builder()
+        .title(format!("{} – {}", song.title, song.artist))
+        .content_width(440)
+        .content_height(560)
+        .child(&view)
+        .build()
+        .present(Some(parent));
+    let (http, song) = (http.clone(), song.clone());
+    glib::spawn_future_local(async move {
+        text.buffer().set_text(&shown(lookup(&http, &song).await));
+    });
 }
 
 pub fn about(parent: &impl IsA<gtk::Widget>) {
