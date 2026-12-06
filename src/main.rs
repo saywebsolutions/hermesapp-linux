@@ -9,9 +9,12 @@ use gtk::{gdk, gio, glib};
 
 use hermes::app::{App, Event};
 use hermes::mpris::Mpris;
+use hermes::net::Http;
+use hermes::player::{Playback, Player};
+use hermes::settings::{self, Settings};
 use hermes::tray::{self, Tray};
 use hermes::window::Window;
-use hermes::{APP_ID, dialogs};
+use hermes::{APP_ID, dialogs, keyring};
 
 const CSS: &str = ".hermes-play { min-width: 48px; min-height: 48px; }";
 
@@ -108,7 +111,14 @@ fn icons_dir() -> PathBuf {
 
 impl Ui {
     fn start(application: &adw::Application) -> Result<Rc<Ui>, String> {
-        let app = App::new()?;
+        let http = Http::default();
+        let app = App::new(
+            Settings::load(settings::config_path()),
+            http.clone(),
+            settings::history_path(),
+            Box::new(keyring::SecretService),
+            Player::new,
+        )?;
         let display = gdk::Display::default().ok_or("no display")?;
         gtk::IconTheme::for_display(&display).add_search_path(icons_dir());
         gtk::Window::set_default_icon_name(APP_ID);
@@ -118,7 +128,7 @@ impl Ui {
 
         let ui = Rc::new(Ui {
             application: application.clone(),
-            window: Window::new(application, app.clone()),
+            window: Window::new(application, app.clone(), http),
             _mpris: Mpris::new(application, app.clone()),
             app,
             tray: OnceCell::new(),

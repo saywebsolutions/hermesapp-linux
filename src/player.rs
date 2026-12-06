@@ -48,6 +48,28 @@ pub enum Event {
     Failed(String, Option<i64>),
 }
 
+/// What the application asks of a player. [`Player`] plays through GStreamer; tests use a stand-in.
+pub trait Playback {
+    /// Who hears what happens; one listener, the application.
+    fn listen(&self, listener: impl Fn(Event) + 'static);
+    /// Switch stations, and start playing if `play`. `None` stops playback.
+    fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool);
+    fn play(self: &Rc<Self>);
+    fn pause(&self);
+    /// Skip to the next song, fetching more from Pandora as needed.
+    fn next(self: &Rc<Self>);
+    /// Drop queued songs, e.g. after a dislike: they are probably related to the disliked one.
+    fn clear_queue(&self);
+    fn stop(self: &Rc<Self>);
+    fn station(&self) -> Option<Station>;
+    fn song(&self) -> Option<Song>;
+    /// Records a rating on the current song, if `token` is its.
+    fn set_rating(&self, token: &str, rating: i64);
+    /// 0.0 to 1.0 on a perceptual (cubic) scale.
+    fn volume(&self) -> f64;
+    fn set_volume(&self, volume: f64);
+}
+
 #[derive(Default)]
 struct State {
     station: Option<Station>,
@@ -116,11 +138,6 @@ impl Player {
         Ok(player)
     }
 
-    /// Who hears what happens; one listener, the application.
-    pub fn listen(&self, listener: impl Fn(Event) + 'static) {
-        self.listener.replace(Some(Rc::new(listener)));
-    }
-
     fn emit(&self, event: Event) {
         let listener = self.listener.borrow().clone();
         if let Some(listener) = listener {
@@ -130,98 +147,11 @@ impl Player {
 
     // -- control --------------------------------------------------------------------------------
 
-    /// Switch stations, and start playing if `play`. `None` stops playback.
-    pub fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool) {
-        if let (Some(new), Some(old)) = (&station, self.station())
-            && new.token == old.token
-        {
-            return;
-        }
-        self.halt();
-        let playing = play && station.is_some();
-        {
-            let mut state = self.state.borrow_mut();
-            state.station = station;
-            state.fetching = None;
-            state.queue.clear();
-            state.failed_songs = 0;
-            state.playing = playing;
-            state.loading = false;
-        }
-        self.set_song(None);
-        if playing { self.next() } else { self.emit(Event::State) }
-    }
-
-    pub fn play(self: &Rc<Self>) {
-        if self.station().is_none() || self.playing() {
-            return;
-        }
-        self.state.borrow_mut().playing = true;
-        if self.song().is_none() {
-            self.next();
-        } else {
-            let _ = self.bin.set_state(gst::State::Playing);
-            self.emit(Event::State);
-        }
-    }
-
-    pub fn pause(&self) {
-        if !self.playing() {
-            return;
-        }
-        self.state.borrow_mut().playing = false;
-        let _ = self.bin.set_state(gst::State::Paused);
-        self.emit(Event::State);
-    }
-
     pub fn toggle(self: &Rc<Self>) {
         if self.playing() { self.pause() } else { self.play() }
     }
 
-    /// Skip to the next song, fetching more from Pandora as needed.
-    pub fn next(self: &Rc<Self>) {
-        if self.station().is_none() {
-            return;
-        }
-        self.halt();
-        let next = {
-            let mut state = self.state.borrow_mut();
-            state.playing = true;
-            state.loading = true;
-            state.queue.pop_front()
-        };
-        match next {
-            None => {
-                self.set_song(None);
-                self.fetch();
-            }
-            Some(song) => {
-                self.state.borrow_mut().tries = 0;
-                self.set_song(Some(song));
-                self.start();
-            }
-        }
-        self.emit(Event::State);
-    }
-
-    /// Drop queued songs, e.g. after a dislike: they are probably related to the disliked one.
-    pub fn clear_queue(&self) {
-        self.state.borrow_mut().queue.clear();
-    }
-
-    pub fn stop(self: &Rc<Self>) {
-        self.set_station(None, false);
-    }
-
     // -- status ---------------------------------------------------------------------------------
-
-    pub fn station(&self) -> Option<Station> {
-        self.state.borrow().station.clone()
-    }
-
-    pub fn song(&self) -> Option<Song> {
-        self.state.borrow().song.clone()
-    }
 
     pub fn playing(&self) -> bool {
         self.state.borrow().playing
@@ -229,13 +159,6 @@ impl Player {
 
     pub fn loading(&self) -> bool {
         self.state.borrow().loading
-    }
-
-    /// Records a rating on the current song, if `token` is its.
-    pub fn set_rating(&self, token: &str, rating: i64) {
-        if let Some(song) = self.state.borrow_mut().song.as_mut().filter(|song| song.token == token) {
-            song.rating = rating;
-        }
     }
 
     /// Seconds into the current song.
@@ -250,17 +173,6 @@ impl Player {
             .query_duration::<gst::ClockTime>()
             .filter(|duration| duration.nseconds() > 0)?;
         self.song().map(|_| duration.nseconds() as f64 / 1e9)
-    }
-
-    /// 0.0 to 1.0 on a perceptual (cubic) scale.
-    pub fn volume(&self) -> f64 {
-        self.state.borrow().volume
-    }
-
-    pub fn set_volume(&self, volume: f64) {
-        let volume = volume.clamp(0.0, 1.0);
-        self.state.borrow_mut().volume = volume;
-        self.bin.set_property("volume", volume.powi(3));
     }
 
     // -- internals ------------------------------------------------------------------------------
@@ -398,6 +310,112 @@ impl Player {
             self.state.borrow_mut().failed_songs += 1;
             self.next();
         }
+    }
+}
+
+impl Playback for Player {
+    fn listen(&self, listener: impl Fn(Event) + 'static) {
+        self.listener.replace(Some(Rc::new(listener)));
+    }
+
+    fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool) {
+        if let (Some(new), Some(old)) = (&station, self.station())
+            && new.token == old.token
+        {
+            return;
+        }
+        self.halt();
+        let playing = play && station.is_some();
+        {
+            let mut state = self.state.borrow_mut();
+            state.station = station;
+            state.fetching = None;
+            state.queue.clear();
+            state.failed_songs = 0;
+            state.playing = playing;
+            state.loading = false;
+        }
+        self.set_song(None);
+        if playing { self.next() } else { self.emit(Event::State) }
+    }
+
+    fn play(self: &Rc<Self>) {
+        if self.station().is_none() || self.playing() {
+            return;
+        }
+        self.state.borrow_mut().playing = true;
+        if self.song().is_none() {
+            self.next();
+        } else {
+            let _ = self.bin.set_state(gst::State::Playing);
+            self.emit(Event::State);
+        }
+    }
+
+    fn pause(&self) {
+        if !self.playing() {
+            return;
+        }
+        self.state.borrow_mut().playing = false;
+        let _ = self.bin.set_state(gst::State::Paused);
+        self.emit(Event::State);
+    }
+
+    fn next(self: &Rc<Self>) {
+        if self.station().is_none() {
+            return;
+        }
+        self.halt();
+        let next = {
+            let mut state = self.state.borrow_mut();
+            state.playing = true;
+            state.loading = true;
+            state.queue.pop_front()
+        };
+        match next {
+            None => {
+                self.set_song(None);
+                self.fetch();
+            }
+            Some(song) => {
+                self.state.borrow_mut().tries = 0;
+                self.set_song(Some(song));
+                self.start();
+            }
+        }
+        self.emit(Event::State);
+    }
+
+    fn clear_queue(&self) {
+        self.state.borrow_mut().queue.clear();
+    }
+
+    fn stop(self: &Rc<Self>) {
+        self.set_station(None, false);
+    }
+
+    fn station(&self) -> Option<Station> {
+        self.state.borrow().station.clone()
+    }
+
+    fn song(&self) -> Option<Song> {
+        self.state.borrow().song.clone()
+    }
+
+    fn set_rating(&self, token: &str, rating: i64) {
+        if let Some(song) = self.state.borrow_mut().song.as_mut().filter(|song| song.token == token) {
+            song.rating = rating;
+        }
+    }
+
+    fn volume(&self) -> f64 {
+        self.state.borrow().volume
+    }
+
+    fn set_volume(&self, volume: f64) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.state.borrow_mut().volume = volume;
+        self.bin.set_property("volume", volume.powi(3));
     }
 }
 

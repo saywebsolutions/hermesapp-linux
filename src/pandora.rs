@@ -817,4 +817,4 @@ impl<T: Transport> Pandora<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
