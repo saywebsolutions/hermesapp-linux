@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod autostart;
+pub mod controls;
 pub mod dialogs;
 pub mod keyring;
 pub mod mpris;
