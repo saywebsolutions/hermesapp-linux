@@ -4,6 +4,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod app;
+pub mod art;
 pub mod autostart;
 pub mod controls;
 pub mod dialogs;
