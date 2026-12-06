@@ -237,14 +237,18 @@ fn read(path: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Writes through a temporary file, so a crash leaves the old file or the new one, never half.
 fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    write_whole(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Writes through a temporary file, so a crash leaves the old file or the new one, never half.
+pub(crate) fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
+    fs::write(&temporary, data)?;
     fs::rename(&temporary, path)
 }
 

@@ -835,15 +835,29 @@ impl Window {
             self.art_stack.clone(),
             self.art_url.clone(),
         );
+        let cache = crate::art::dir();
+        let decode = |data: Vec<u8>| {
+            let bytes = glib::Bytes::from_owned(data);
+            gdk::Texture::from_bytes(&bytes).ok().map(|texture| (texture, bytes))
+        };
         glib::spawn_future_local(async move {
-            let Ok(data) = http.get(&url).await else { return };
+            let texture = match crate::art::find(&cache, &url).map(decode) {
+                Some(Some((texture, _))) => texture,
+                found => {
+                    if found.is_some() {
+                        crate::art::forget(&cache, &url); // stored, but not a picture GDK can read
+                    }
+                    let Ok(data) = http.get(&url).await else { return };
+                    let Some((texture, bytes)) = decode(data) else { return };
+                    let _ = crate::art::store(&cache, &url, &bytes); // the art shows all the same
+                    texture
+                }
+            };
             if *shown.borrow() != url {
                 return; // another song has started meanwhile
             }
-            if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)) {
-                art.set_paintable(Some(&texture));
-                stack.set_visible_child_name("art");
-            }
+            art.set_paintable(Some(&texture));
+            stack.set_visible_child_name("art");
         });
     }
 
