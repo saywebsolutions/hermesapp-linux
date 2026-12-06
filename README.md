@@ -7,6 +7,27 @@ Pandora client. Not affiliated with or endorsed by Pandora.
 Written in Rust with GTK 4, libadwaita and GStreamer. Pandora itself only
 works from the United States, and you need a Pandora account.
 
+## Download
+
+Each [release](https://github.com/saywebsolutions/hermesapp-linux/releases)
+has a build for x86_64 Linux, made on Ubuntu 24.04. It runs on Ubuntu 24.04
+or newer, and on other systems whose libraries are at least as new. It
+needs (Debian/Ubuntu names):
+
+    sudo apt install libgtk-4-1 libadwaita-1-0 libsoup-3.0-0 libsecret-1-0 \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+
+Download `hermes-<version>-linux-x86_64.tar.gz` and `SHA256SUMS` into one
+folder, then check and unpack it:
+
+    sha256sum -c SHA256SUMS
+    tar -xzf hermes-*-linux-x86_64.tar.gz
+
+Run it in place with `hermes-*-linux-x86_64/bin/hermes`, or install it into
+`~/.local` (binary, desktop entry, icons):
+
+    tar -xzf hermes-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+
 ## Build and run
 
 To build (Debian/Ubuntu names), a Rust toolchain (`cargo`) and:
@@ -92,6 +113,10 @@ Changed:
 - Not yet exercised: the dialogs, ratings, notifications, pause on
   suspend, start at login, Play on launch switched off, and recovery from
   errors.
+- The release workflow ran once, for v0.2.0. Its download passed the
+  checksum, and on a clean Ubuntu 24.04 with only the packages above every
+  library was found and the program started. It has not been used there
+  with a screen: no sign-in, no playing.
 
 ## TODO
 
@@ -102,7 +127,12 @@ refer to that repository (`#n` issue, `PR n` pull request).
 ### First
 
 - [ ] Use every dialog, rating and notification once with a real account.
-- [ ] Publish the binary on GitHub Releases, so nobody has to build it.
+- [x] Publish the binary on GitHub Releases, so nobody has to build it.
+- [ ] Tests for the window, dialogs, tray, media keys, keyring, network and
+      player that run without a screen or sound, so those files come off
+      the list in `.cargo/mutants.toml`. Measured 2026-12-05: tests notice
+      139 of 473 breaks in all; 94 of 100 in the Pandora protocol, 16 of 63
+      in the app logic, 10 of 285 in those files.
 
 ### Parity with the macOS app
 
@@ -121,7 +151,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Mark shared stations in the list (#84)
 - [ ] Station editor: sort seeds and ratings by name or date
       (#266, #305, #310, #333)
-- [ ] Station editor: refuse duplicate seeds (#320, PR 324)
+- [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
 - [ ] Larger view of the album art (PR 142, PR 360)
 - [ ] Scripting: read the current song and station list, and switch

@@ -1,4 +1,5 @@
 {
+  "merge": true,
   "image": "rust",
   "gates": [
     {
@@ -31,6 +32,15 @@
         "--locked"
       ],
       "timeout_seconds": 1800
+    },
+    {
+      "name": "mutants",
+      "command": [
+        "sh",
+        "-c",
+        "git diff origin/main -- src > /tmp/changed.diff && cargo mutants --in-place --jobserver=false --in-diff /tmp/changed.diff -o /tmp"
+      ],
+      "timeout_seconds": 1800
     }
   ],
   "reviewers": [
@@ -42,6 +52,7 @@
     "Makefile",
     ".factory/Dockerfile",
     "data/org.hermesapp.Hermes.desktop",
-    "LICENSE"
+    "LICENSE",
+    ".cargo/mutants.toml"
   ]
 }

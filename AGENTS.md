@@ -8,12 +8,14 @@ These come before everything else.
 
 - **Simple and minimal.** The least code and the fewest dependencies that do the job. Nothing for a need that is not there yet. If a change can delete code, it should.
 - **Say it once.** One place for each rule, text and type. Look for the helper that exists before writing one.
+- **Elegant.** One clean way through, not a patch on a patch. Leave no mess: no stray files or half-built work.
 - **Honest.** Say only what you checked, and how. "Not verified" is an answer; a guess written as a fact is not. Report what failed and what you left out.
 - **Plain.** Short, clear, everyday words, in comments, messages and documentation alike.
 
 ## Commands
 
 - `make check` is what a change has to pass: formatting, clippy without warnings, and the tests.
+- A factory run also breaks the lines you changed, one at a time, and fails when no test notices (`cargo mutants`, set up in `.cargo/mutants.toml`). So a test must fail when the behaviour it is about breaks: test what the change does, not that the code runs. More tests do not help; a test that would catch the break does.
 - `make run` starts the application; `make install` puts it in `~/.local`.
 
 ## Rules
