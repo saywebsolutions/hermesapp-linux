@@ -7,7 +7,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use crate::app::{App, Event, Screen};
+use crate::app::{App, Event, Screen, TIRED_UNDO_SECONDS};
 use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, sort_stations};
@@ -50,6 +50,8 @@ pub struct Window {
     pub window: adw::ApplicationWindow,
     root: gtk::Stack,
     toasts: adw::ToastOverlay,
+    /// The toast of the last song skipped as tired.
+    tired_toast: RefCell<Option<adw::Toast>>,
     // Sign-in.
     username: adw::EntryRow,
     password: adw::PasswordEntryRow,
@@ -379,6 +381,7 @@ impl Window {
             window,
             root,
             toasts,
+            tired_toast: RefCell::default(),
             username,
             password,
             login_error,
@@ -593,7 +596,24 @@ impl Window {
             Event::Toast(message) => self
                 .toasts
                 .add_toast(adw::Toast::new(&glib::markup_escape_text(message))),
+            Event::Tired(song) => self.tired_toast(song),
         }
+    }
+
+    /// Says the song was skipped as tired, with Undo for as long as Pandora is not told. It
+    /// replaces the toast of a song before, whose report has just been sent.
+    fn tired_toast(&self, song: &Song) {
+        let toast = adw::Toast::builder()
+            .title(glib::markup_escape_text(&format!("Tired of “{}”", song.title)))
+            .button_label("Undo")
+            .timeout(TIRED_UNDO_SECONDS)
+            .build();
+        let (app, token) = (self.app.clone(), song.token.clone());
+        toast.connect_button_clicked(move |_| app.undo_tired(&token));
+        if let Some(before) = self.tired_toast.replace(Some(toast.clone())) {
+            before.dismiss();
+        }
+        self.toasts.add_toast(toast);
     }
 
     // -- signing in -----------------------------------------------------------------------------

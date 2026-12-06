@@ -20,6 +20,8 @@ use crate::settings::{self, NowPlaying, Settings};
 
 const HISTORY_LIMIT: usize = 20;
 const AUTO_RETRY_SECONDS: u32 = 20;
+/// How long "tired of this song" can be taken back before Pandora is told.
+pub const TIRED_UNDO_SECONDS: u32 = 5;
 
 /// Errors that mean "sign in again" once automatic re-login has failed.
 fn sign_in_error(code: Option<i64>) -> bool {
@@ -109,6 +111,8 @@ pub enum Event {
     Volume,
     /// Something to tell the user in passing.
     Toast(String),
+    /// The song was skipped as tired; [`App::undo_tired`] can take that back for a while.
+    Tired(Box<Song>),
 }
 
 /// The player and the way to Pandora are type parameters so that tests can use stand-ins; the
@@ -130,6 +134,8 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     failure: RefCell<Option<String>>,
     retry: Cell<Option<Retry>>,
     retry_timer: RefCell<Option<glib::SourceId>>,
+    /// The song waiting to be reported as tired, and the timer that reports it.
+    tired: RefCell<Option<(Song, glib::JoinHandle<()>)>>,
     /// The last station was resumed, which happens once per launch.
     started: Cell<bool>,
     listeners: RefCell<Vec<Rc<dyn Fn(&Event)>>>,
@@ -176,6 +182,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             failure: RefCell::default(),
             retry: Cell::default(),
             retry_timer: RefCell::default(),
+            tired: RefCell::default(),
             started: Cell::default(),
             listeners: RefCell::default(),
         });
@@ -444,15 +451,59 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         }
     }
 
-    /// Shelve the current song for a month, and move on.
+    /// Shelve the current song for a month, and move on. Pandora is told only after
+    /// [`TIRED_UNDO_SECONDS`], so that [`Self::undo_tired`] can take it back; a song still waiting
+    /// from before is sent at once.
     pub fn tired(self: &Rc<Self>) {
         let Some(song) = self.player.song() else { return };
-        self.spawn(|app| async move {
-            if let Err(error) = app.pandora.tired_of_song(&song.token).await {
-                app.report(&error);
+        glib::spawn_future_local(self.send_tired());
+        let weak = Rc::downgrade(self);
+        let token = song.token.clone();
+        let timer = glib::spawn_future_local(async move {
+            glib::timeout_future_seconds(TIRED_UNDO_SECONDS).await;
+            let Some(app) = weak.upgrade() else { return };
+            // This timer is the one running: nothing to cancel.
+            if let Some((song, _)) = app.take_tired(&token) {
+                app.tell_tired(&song).await;
             }
         });
+        self.tired.replace(Some((song.clone(), timer)));
         self.player.next();
+        self.emit(Event::Tired(Box::new(song)));
+    }
+
+    /// Takes back "tired" for the song with `token`, if it still waits. It stays skipped.
+    pub fn undo_tired(&self, token: &str) {
+        if let Some((_, timer)) = self.take_tired(token) {
+            timer.abort();
+        }
+    }
+
+    /// Sends the song waiting to be reported as tired, if any, at once: for a second "tired", and
+    /// before quitting.
+    pub fn send_tired(self: &Rc<Self>) -> impl Future<Output = ()> + 'static {
+        let waiting = self.tired.take().map(|(song, timer)| {
+            timer.abort();
+            song
+        });
+        let app = self.clone();
+        async move {
+            if let Some(song) = waiting {
+                app.tell_tired(&song).await;
+            }
+        }
+    }
+
+    /// The waiting song and its timer, if the song has `token`.
+    fn take_tired(&self, token: &str) -> Option<(Song, glib::JoinHandle<()>)> {
+        self.tired.borrow_mut().take_if(|(song, _)| song.token == token)
+    }
+
+    /// Tells Pandora that `song` is shelved for a month (`user.sleepSong`).
+    async fn tell_tired(&self, song: &Song) {
+        if let Err(error) = self.pandora.tired_of_song(&song.token).await {
+            self.report(&error);
+        }
     }
 
     /// Like or dislike; doing the same again removes the rating.
@@ -845,6 +896,24 @@ mod tests {
         /// Lets the app work until it waits for nothing.
         fn settle(&self) {
             while self.context.iteration(false) {}
+        }
+
+        /// Lets the app work for `seconds`, timers included.
+        fn wait(&self, seconds: u32) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds.into());
+            while std::time::Instant::now() < end {
+                self.settle();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        /// The songs reported as tired, in order.
+        fn slept(&self) -> Vec<String> {
+            let calls = self.server.calls.borrow();
+            let slept = calls.iter().filter(|(method, _)| method == "user.sleepSong");
+            slept
+                .map(|(_, sent)| sent["trackToken"].as_str().unwrap().to_string())
+                .collect()
         }
 
         fn player(&self) -> &FakePlayer {
@@ -1258,20 +1327,71 @@ mod tests {
     }
 
     #[test]
-    fn tired_shelves_the_song_and_moves_on() {
+    fn tired_skips_at_once_and_tells_pandora_only_when_not_undone() {
         launched("tired", "1", true, None, |f| {
             f.forget();
             f.app.tired(); // nothing playing
             f.settle();
-            assert!(f.server.methods().is_empty());
             assert!(f.player().calls.borrow().is_empty());
+            assert!(f.events.borrow().is_empty());
 
             f.player().sing(rated("t", "1", 0));
             f.app.tired();
             f.settle();
-            let (method, sent) = f.server.last();
-            assert_eq!((method.as_str(), &sent["trackToken"]), ("user.sleepSong", &json!("t")));
             assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+            assert!(f.emitted(Event::Tired(Box::new(rated("t", "1", 0)))));
+            f.wait(TIRED_UNDO_SECONDS - 1);
+            assert!(f.server.methods().is_empty());
+            f.wait(3);
+            assert_eq!(f.slept(), ["t"]);
+        });
+    }
+
+    #[test]
+    fn undo_sends_nothing_and_the_song_stays_skipped() {
+        launched("tired-undo", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.tired();
+            f.app.undo_tired("other"); // not the waiting song
+            f.app.undo_tired("t");
+            f.wait(TIRED_UNDO_SECONDS + 2);
+            assert!(f.server.methods().is_empty());
+            assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+            f.context.block_on(f.app.send_tired());
+            assert!(f.server.methods().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_second_tired_sends_the_first_at_once_and_each_once() {
+        launched("tired-twice", "1", true, None, |f| {
+            f.player().sing(rated("a", "1", 0));
+            f.forget();
+            f.app.tired();
+            f.player().sing(rated("b", "1", 0));
+            f.app.tired();
+            f.settle();
+            assert_eq!(f.slept(), ["a"]);
+            assert_eq!(*f.player().calls.borrow(), [Call::Next, Call::Next]);
+            f.app.undo_tired("a"); // its toast, too late: changes nothing
+            f.wait(TIRED_UNDO_SECONDS + 2);
+            assert_eq!(f.slept(), ["a", "b"]);
+        });
+    }
+
+    #[test]
+    fn quitting_sends_the_waiting_song_first() {
+        launched("tired-quit", "1", true, None, |f| {
+            f.player().sing(rated("t", "1", 0));
+            f.forget();
+            f.app.tired();
+            f.settle();
+            assert!(f.server.methods().is_empty());
+            f.context.block_on(f.app.send_tired());
+            assert_eq!(f.slept(), ["t"]);
+            f.wait(TIRED_UNDO_SECONDS + 2);
+            assert_eq!(f.slept(), ["t"]);
         });
     }
 
