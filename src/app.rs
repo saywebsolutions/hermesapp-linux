@@ -3,6 +3,7 @@
 //! each listens for [`Event`]s and calls the methods here.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -11,9 +12,9 @@ use crate::keyring;
 use crate::net::Http;
 use crate::pandora::{
     Entry, Error, Genre, INVALID_AUTH_TOKEN, INVALID_SYNC_TIME, LOGIN_ERRORS, PLAYLIST_EXCEEDED, Pandora, Song,
-    Station, system_clock,
+    Station, Transport, system_clock,
 };
-use crate::player::{self, Player};
+use crate::player::{self, Playback, Player};
 use crate::settings::{self, Settings};
 
 const HISTORY_LIMIT: usize = 20;
@@ -93,11 +94,12 @@ pub enum Event {
     Toast(String),
 }
 
-pub struct App {
+/// The real app talks to Pandora over HTTP and plays through GStreamer; tests give it stand-ins.
+pub struct App<T = Http, P = Player> {
     pub settings: Rc<Settings>,
-    pub pandora: Rc<Pandora<Http>>,
-    pub player: Rc<Player>,
-    pub http: Http,
+    pub pandora: Rc<Pandora<T>>,
+    pub player: Rc<P>,
+    history_path: PathBuf,
     /// Kept in memory in case there is no keyring.
     password: Rc<RefCell<Option<String>>>,
     history: RefCell<Vec<Song>>,
@@ -117,7 +119,6 @@ impl App {
     pub fn new() -> Result<Rc<App>, String> {
         let settings = Rc::new(Settings::load(settings::config_path()));
         let password = Rc::new(RefCell::new(None::<String>));
-        let http = Http::default();
         let credentials = {
             let (settings, password) = (settings.clone(), password.clone());
             move || {
@@ -129,16 +130,35 @@ impl App {
                     .map(|password| (username, password))
             }
         };
-        let pandora = Rc::new(Pandora::new(http.clone(), credentials, system_clock));
+        let pandora = Rc::new(Pandora::new(Http::default(), credentials, system_clock));
         let player = Player::new(pandora.clone(), settings.clone())?;
         player.set_volume(settings.get().volume);
+        Ok(App::with_parts(
+            settings,
+            settings::history_path(),
+            password,
+            pandora,
+            player,
+        ))
+    }
+}
+
+impl<T: Transport + 'static, P: Playback + 'static> App<T, P> {
+    /// `password` is the one Pandora's credentials read, to sign in again when a session expires.
+    pub fn with_parts(
+        settings: Rc<Settings>,
+        history_path: PathBuf,
+        password: Rc<RefCell<Option<String>>>,
+        pandora: Rc<Pandora<T>>,
+        player: Rc<P>,
+    ) -> Rc<Self> {
         let app = Rc::new(App {
             settings,
             pandora,
             player,
-            http,
+            history: RefCell::new(settings::load_history(&history_path)),
+            history_path,
             password,
-            history: RefCell::new(settings::load_history(&settings::history_path())),
             genres: RefCell::default(),
             screen: RefCell::new(Screen::Loading),
             failure: RefCell::default(),
@@ -153,7 +173,7 @@ impl App {
                 app.on_player(event);
             }
         });
-        Ok(app)
+        app
     }
 
     pub fn listen(&self, listener: impl Fn(&Event) + 'static) {
@@ -168,7 +188,7 @@ impl App {
     }
 
     /// Runs `work` on the main loop; it keeps the application alive until it ends.
-    fn spawn<F: Future<Output = ()> + 'static>(self: &Rc<Self>, work: impl FnOnce(Rc<App>) -> F) {
+    fn spawn<F: Future<Output = ()> + 'static>(self: &Rc<Self>, work: impl FnOnce(Rc<Self>) -> F) {
         glib::spawn_future_local(work(self.clone()));
     }
 
@@ -461,7 +481,7 @@ impl App {
     /// History is a convenience; playing music matters more, so a failure to save is only
     /// reported on standard error.
     pub fn save_history(&self) {
-        if let Err(error) = settings::save_history(&settings::history_path(), &self.history.borrow()) {
+        if let Err(error) = settings::save_history(&self.history_path, &self.history.borrow()) {
             eprintln!("hermes: cannot save the history: {error}");
         }
     }
@@ -484,7 +504,178 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pandora::tests::{FakeServer, server};
     use crate::pandora::{INVALID_PASSWORD, INVALID_USERNAME};
+    use crate::settings::tests::Dir;
+    use serde_json::json;
+
+    /// What the app asked of the player.
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        /// The station's id, and whether to play.
+        SetStation(Option<String>, bool),
+        Play,
+        Pause,
+        Next,
+        ClearQueue,
+        Stop,
+    }
+
+    /// A player that only writes down what it is asked.
+    #[derive(Default)]
+    struct FakePlayer {
+        calls: RefCell<Vec<Call>>,
+        listener: RefCell<Option<Box<dyn Fn(player::Event)>>>,
+        song: RefCell<Option<Song>>,
+    }
+
+    impl FakePlayer {
+        fn call(&self, call: Call) {
+            self.calls.borrow_mut().push(call);
+        }
+
+        /// Plays `song`, as far as the app can tell.
+        fn start(&self, song: Song) {
+            self.song.replace(Some(song));
+            if let Some(listener) = &*self.listener.borrow() {
+                listener(player::Event::Song);
+            }
+        }
+    }
+
+    impl Playback for FakePlayer {
+        fn listen(&self, listener: impl Fn(player::Event) + 'static) {
+            self.listener.replace(Some(Box::new(listener)));
+        }
+        fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool) {
+            self.call(Call::SetStation(station.map(|station| station.station_id), play));
+        }
+        fn play(self: &Rc<Self>) {
+            self.call(Call::Play);
+        }
+        fn pause(&self) {
+            self.call(Call::Pause);
+        }
+        fn next(self: &Rc<Self>) {
+            self.call(Call::Next);
+        }
+        fn clear_queue(&self) {
+            self.call(Call::ClearQueue);
+        }
+        fn stop(self: &Rc<Self>) {
+            self.call(Call::Stop);
+        }
+        fn station(&self) -> Option<Station> {
+            None
+        }
+        fn song(&self) -> Option<Song> {
+            self.song.borrow().clone()
+        }
+        fn set_rating(&self, _token: &str, _rating: i64) {}
+        fn volume(&self) -> f64 {
+            1.0
+        }
+        fn set_volume(&self, _volume: f64) {}
+    }
+
+    /// An app signed in to a fake Pandora that lists station "s1", with its files in a folder of
+    /// its own. No sound, screen, keyring or network.
+    struct Fixture {
+        app: Rc<App<Rc<FakeServer>, FakePlayer>>,
+        context: glib::MainContext,
+        dir: Dir,
+    }
+
+    impl Fixture {
+        fn new(name: &str, last_station: &str, play_on_launch: bool) -> Fixture {
+            let dir = Dir::new(name);
+            let settings = Rc::new(Settings::load(dir.0.join("config.json")));
+            settings.update(|values| {
+                values.last_station = last_station.to_string();
+                values.play_on_launch = play_on_launch;
+            });
+            let server = server();
+            server.result(
+                "user.getStationList",
+                json!({ "stations": [{ "stationToken": "t1", "stationId": "s1", "stationName": "Rock" }] }),
+            );
+            let pandora = Rc::new(Pandora::new(server, || None, || 0));
+            let context = glib::MainContext::new();
+            context.block_on(pandora.login("me@example.com", "secret")).unwrap();
+            let app = App::with_parts(
+                settings,
+                dir.0.join("history.json"),
+                Rc::default(),
+                pandora,
+                Rc::new(FakePlayer::default()),
+            );
+            Fixture { app, context, dir }
+        }
+
+        /// Runs `work` and everything it starts on the main loop.
+        fn run(&self, work: impl FnOnce(&Rc<App<Rc<FakeServer>, FakePlayer>>)) {
+            self.context
+                .with_thread_default(|| {
+                    work(&self.app);
+                    while self.context.iteration(false) {}
+                })
+                .unwrap();
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.app.player.calls.take()
+        }
+    }
+
+    fn select(station: &str, play: bool) -> Call {
+        Call::SetStation(Some(station.to_string()), play)
+    }
+
+    #[test]
+    fn plays_the_last_station_on_launch() {
+        let fixture = Fixture::new("app-play-on-launch", "s1", true);
+        fixture.run(|app| app.load_stations());
+        assert_eq!(fixture.calls(), [select("s1", true), Call::Play]);
+        assert_eq!(fixture.app.screen(), Screen::Main);
+    }
+
+    #[test]
+    fn only_selects_the_last_station_when_play_on_launch_is_off() {
+        let fixture = Fixture::new("app-select-on-launch", "s1", false);
+        fixture.run(|app| app.load_stations());
+        assert_eq!(fixture.calls(), [select("s1", false)]);
+        assert_eq!(fixture.app.screen(), Screen::Main);
+    }
+
+    #[test]
+    fn launches_nothing_without_a_last_station_pandora_lists() {
+        for (name, last) in [("app-no-last-station", ""), ("app-gone-last-station", "gone")] {
+            let fixture = Fixture::new(name, last, true);
+            fixture.run(|app| app.load_stations());
+            assert_eq!(fixture.calls(), [], "{last:?}");
+            assert_eq!(fixture.app.screen(), Screen::Main);
+        }
+    }
+
+    #[test]
+    fn launches_the_last_station_once() {
+        for play_on_launch in [true, false] {
+            let fixture = Fixture::new(&format!("app-launch-once-{play_on_launch}"), "s1", play_on_launch);
+            fixture.run(|app| app.load_stations());
+            fixture.calls();
+            fixture.run(|app| app.load_stations()); // as after a retry
+            assert_eq!(fixture.calls(), []);
+        }
+    }
+
+    #[test]
+    fn a_new_song_goes_into_the_saved_history() {
+        let fixture = Fixture::new("app-history", "", true);
+        fixture.app.player.start(song("a"));
+        assert_eq!(fixture.app.history(), [song("a")]);
+        let saved = settings::load_history(&fixture.dir.0.join("history.json"));
+        assert_eq!(saved, [song("a")]);
+    }
 
     fn song(token: &str) -> Song {
         Song {

@@ -105,14 +105,16 @@ Changed:
 - `make test` runs the API client against an in-process fake server, and
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
-  up; what a rating does; the history) are tested as functions. GStreamer,
-  the window, the tray and MPRIS have no automated tests.
+  up; what a rating does; the history) are tested as functions. The app
+  logic, start-up with Play on launch on and off included, is tested with a
+  stand-in player and the fake server. GStreamer, the window, the tray and
+  MPRIS have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
 - Not yet exercised: the dialogs, ratings, notifications, pause on
-  suspend, start at login, Play on launch switched off, and recovery from
-  errors.
+  suspend, start at login, Play on launch switched off with a real
+  account (the tests cover it), and recovery from errors.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -128,15 +130,15 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 - [ ] Use every dialog, rating and notification once with a real account.
 - [x] Publish the binary on GitHub Releases, so nobody has to build it.
-- [ ] Make the app logic testable: let a test build an `App` with a
+- [x] Make the app logic testable: let a test build an `App` with a
       stand-in player and a stand-in Pandora, so `src/app.rs` comes off the
       list in `.cargo/mutants.toml`. Found on pull request 6: no test could
       notice its start-up code breaking.
 - [ ] Tests for the window, dialogs, tray, media keys, keyring, network and
       player that run without a screen or sound, so those files come off
-      that list too. Measured 2026-12-05: tests notice 139 of 473 breaks in
-      all; 94 of 100 in the Pandora protocol, 16 of 63 in the app logic,
-      10 of 285 in those files.
+      that list too. Measured 2026-12-05: tests notice 10 of 285 breaks in
+      those files, 94 of 100 in the Pandora protocol. Measured 2026-12-06:
+      27 of 65 in the app logic (the start-up code: all).
 
 ### Parity with the macOS app
 

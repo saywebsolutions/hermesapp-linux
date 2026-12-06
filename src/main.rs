@@ -9,6 +9,7 @@ use gtk::{gdk, gio, glib};
 
 use hermes::app::{App, Event};
 use hermes::mpris::Mpris;
+use hermes::player::Playback;
 use hermes::tray::{self, Tray};
 use hermes::window::Window;
 use hermes::{APP_ID, dialogs};

@@ -13,6 +13,7 @@ use gtk::prelude::*;
 
 use crate::APP_ID;
 use crate::app::{App, Event};
+use crate::player::Playback;
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";

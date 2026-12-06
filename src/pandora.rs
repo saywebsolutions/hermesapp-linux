@@ -468,6 +468,11 @@ impl<T: Transport> Pandora<T> {
         }
     }
 
+    /// How requests reach Pandora, for the app's other downloads (album art).
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
     // -- authentication -------------------------------------------------------------------------
 
     pub fn authenticated(&self) -> bool {
@@ -796,4 +801,4 @@ impl<T: Transport> Pandora<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

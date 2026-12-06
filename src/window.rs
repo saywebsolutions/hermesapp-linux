@@ -10,6 +10,7 @@ use gtk::{gdk, gio, glib, pango};
 use crate::app::{App, Event, Screen};
 use crate::dialogs;
 use crate::pandora::{Song, Station, sort_stations};
+use crate::player::Playback;
 
 fn clock(seconds: Option<f64>) -> String {
     match seconds {
@@ -725,7 +726,7 @@ impl Window {
             return;
         }
         let (http, art, stack, shown) = (
-            self.app.http.clone(),
+            self.app.pandora.transport().clone(),
             self.art.clone(),
             self.art_stack.clone(),
             self.art_url.clone(),
