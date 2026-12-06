@@ -109,6 +109,7 @@ fn main() -> glib::ExitCode {
 
     application.connect_shutdown(move |_| {
         if let Some(ui) = ui.get() {
+            glib::MainContext::default().block_on(ui.app.send_tired());
             ui.app.save_history();
             ui.app.save_now_playing(ui.app.player.position().unwrap_or(0.0));
             ui.app.player.stop();
