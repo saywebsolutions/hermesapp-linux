@@ -43,6 +43,23 @@ fn remember(history: &mut Vec<Song>, song: Song) {
     history.truncate(HISTORY_LIMIT);
 }
 
+/// What happens to the last station when Hermes opens.
+#[derive(Debug, PartialEq)]
+enum Launch {
+    Play(Station),
+    /// Made the current station, waiting for Play.
+    Select(Station),
+    Nothing,
+}
+
+fn launch(last: Option<Station>, play_on_launch: bool) -> Launch {
+    match last {
+        Some(station) if play_on_launch => Launch::Play(station),
+        Some(station) => Launch::Select(station),
+        None => Launch::Nothing,
+    }
+}
+
 /// What the whole window shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
@@ -295,11 +312,15 @@ impl App {
                 Ok(_) => {
                     app.emit(Event::Stations);
                     app.show(Screen::Main);
-                    // Like the original, resume the last station on launch.
-                    if !app.started.replace(true)
-                        && let Some(last) = app.pandora.station_for_id(&app.settings.get().last_station)
-                    {
-                        app.play(last);
+                    // Like the original, resume the last station on launch, unless only selecting
+                    // it was asked for.
+                    if !app.started.replace(true) {
+                        let values = app.settings.get();
+                        match launch(app.pandora.station_for_id(&values.last_station), values.play_on_launch) {
+                            Launch::Play(station) => app.play(station),
+                            Launch::Select(station) => app.player.set_station(Some(station), false),
+                            Launch::Nothing => {}
+                        }
                     }
                 }
                 Err(error) => app.show_failure(error.to_string(), error.code, Retry::LoadStations),
@@ -311,7 +332,7 @@ impl App {
         self.cancel_retry();
         self.settings
             .update(|values| values.last_station = station.station_id.clone());
-        self.player.play_station(Some(station));
+        self.player.set_station(Some(station), true);
         self.player.play(); // same station again: just make sure it plays
         self.emit(Event::Screen);
     }
@@ -470,6 +491,26 @@ mod tests {
             token: token.to_string(),
             ..Default::default()
         }
+    }
+
+    fn station(token: &str) -> Station {
+        Station {
+            token: token.to_string(),
+            station_id: token.to_string(),
+            name: String::new(),
+            created: 0,
+            shared: false,
+            allow_rename: false,
+            is_quickmix: false,
+        }
+    }
+
+    #[test]
+    fn launch_plays_or_selects_the_last_station() {
+        assert_eq!(launch(None, true), Launch::Nothing);
+        assert_eq!(launch(None, false), Launch::Nothing);
+        assert_eq!(launch(Some(station("a")), true), Launch::Play(station("a")));
+        assert_eq!(launch(Some(station("a")), false), Launch::Select(station("a")));
     }
 
     #[test]

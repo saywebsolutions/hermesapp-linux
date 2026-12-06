@@ -130,15 +130,15 @@ impl Player {
 
     // -- control --------------------------------------------------------------------------------
 
-    /// Switch stations. `None` stops playback.
-    pub fn play_station(self: &Rc<Self>, station: Option<Station>) {
+    /// Switch stations, and start playing if `play`. `None` stops playback.
+    pub fn set_station(self: &Rc<Self>, station: Option<Station>, play: bool) {
         if let (Some(new), Some(old)) = (&station, self.station())
             && new.token == old.token
         {
             return;
         }
         self.halt();
-        let playing = station.is_some();
+        let playing = play && station.is_some();
         {
             let mut state = self.state.borrow_mut();
             state.station = station;
@@ -210,7 +210,7 @@ impl Player {
     }
 
     pub fn stop(self: &Rc<Self>) {
-        self.play_station(None);
+        self.set_station(None, false);
     }
 
     // -- status ---------------------------------------------------------------------------------

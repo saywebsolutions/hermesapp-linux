@@ -421,6 +421,14 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
     let settings = app.settings.clone();
     notify.connect_active_notify(move |row| settings.update(|values| values.notify = row.is_active()));
     playback.add(&notify);
+    let launch = adw::SwitchRow::builder()
+        .title("Play on launch")
+        .subtitle("Start the last station when Hermes opens")
+        .active(values.play_on_launch)
+        .build();
+    let settings = app.settings.clone();
+    launch.connect_active_notify(move |row| settings.update(|values| values.play_on_launch = row.is_active()));
+    playback.add(&launch);
 
     let stations = adw::PreferencesGroup::builder().title("Stations").build();
     let sort = combo(
