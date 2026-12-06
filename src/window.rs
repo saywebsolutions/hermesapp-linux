@@ -232,6 +232,10 @@ impl Window {
         section.append(Some("Tired of This Song"), Some("app.tired"));
         more_menu.append_section(None, &section);
         let section = gio::Menu::new();
+        section.append(Some("Stop After This Song"), Some("app.stop-after"));
+        section.append(Some("Quit After This Song"), Some("app.quit-after"));
+        more_menu.append_section(None, &section);
+        let section = gio::Menu::new();
         for (text, kind) in [("Song", "title"), ("Artist", "artist"), ("Album", "album")] {
             section.append(
                 Some(&format!("Open {text} on Pandora")),
@@ -597,6 +601,7 @@ impl Window {
                 .toasts
                 .add_toast(adw::Toast::new(&glib::markup_escape_text(message))),
             Event::Tired(song) => self.tired_toast(song),
+            Event::After | Event::Quit => {}
         }
     }
 

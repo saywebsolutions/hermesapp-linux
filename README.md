@@ -54,6 +54,8 @@ libadwaita 1.7; older versions are untested.
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song" (with Undo for
   5 seconds before Pandora is told), volume
+- Stop or quit after the current song, in the More menu; choosing it again,
+  or skipping the song, takes it back
 - History of the last 20 songs, with ratings and links to Pandora
 - Lyrics of a song in the history, from [LRCLIB](https://lrclib.net), a
   free service that needs no key or account. Only the song's artist, title
@@ -88,7 +90,7 @@ action:
     gapplication action org.hermesapp.Hermes tired
 
 Actions: `playpause`, `play`, `pause`, `next`, `like`, `dislike`, `tired`,
-`volume-up`, `volume-down`, `mute`, `next-station`, `previous-station`,
+`stop-after`, `quit-after`, `volume-up`, `volume-down`, `mute`, `next-station`, `previous-station`,
 `new-station`, `preferences`, `sign-out`, `about`, `show`, `quit`.
 
 Shortcuts: Ctrl+Space play/pause, Ctrl+Right next, Ctrl+L like, Ctrl+D
@@ -137,7 +139,7 @@ Changed:
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what the song notification says; pausing on screen lock;
+  stations; what follows the end of a song; what the song notification says; pausing on screen lock;
   checking the proxy settings; what the D-Bus scripting methods answer) are
   tested as functions. The lyrics lookup (the request, and the answers
   found, not found, broken and failed) is tested against a stand-in
@@ -145,14 +147,16 @@ Changed:
   Pandora server: start-up (the last station and the saved
   song), signing in and out, ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
-  quitting while one waits), the station actions, switching
+  quitting while one waits), stop or quit after the current song, the
+  station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history and the volume.
   Saving and reading the Always on Top setting, and offering it only on
   X11, are tested. GStreamer, the window (the toast's Undo button
   included), the tray, MPRIS, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
-  effect (_NET_WM_STATE_ABOVE) have no automated tests.
+  effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
+  items (their check marks, and quitting) have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -161,8 +165,8 @@ Changed:
   suspend, pause on screen lock, start at login, Play on launch switched
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
-  scripting interface on a real bus, and Always on Top (on X11, and its
-  absence on Wayland). LRCLIB itself has never been called. No traffic has
+  scripting interface on a real bus, Always on Top (on X11, and its
+  absence on Wayland), and Stop or Quit After This Song. LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -223,7 +227,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Replay the current or previous song (#295, #318, PR 325)
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
 - [ ] Choose which stations Shuffle draws from (#101, #201)
-- [ ] Stop or quit after the current song (#338)
+- [x] Stop or quit after the current song (#338)
 - [ ] Sort stations by last played (#238, #329)
 - [ ] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
