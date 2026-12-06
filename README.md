@@ -166,7 +166,8 @@ Changed:
   included), the tray, MPRIS, the suspend block itself, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
-  items (their check marks, and quitting) have no automated tests.
+  items (their check marks, and quitting), and the Copy Link to Song menu
+  items and the clipboard have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -251,8 +252,8 @@ refer to that repository (`#n` issue, `PR n` pull request).
       toast or no default shortcut (#352)
 - [ ] Compact window mode (#323)
 - [ ] Quick switch between several accounts (#313)
-- [ ] Copy or share a link to the song; find it on other services
-      (#217, PR 248)
+- [x] Copy a link to the song (#46)
+- [ ] Find the song on other services (#217, PR 248)
 - [x] Keep the computer awake while playing (#219, #331)
 - [ ] Show subscriber status (#235)
 - [ ] Export a station's seeds and ratings to a file (#346)
