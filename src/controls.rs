@@ -1,6 +1,6 @@
-//! The rules behind the volume and station shortcuts.
+//! The rules behind the volume and station shortcuts, and the song notification.
 
-use crate::pandora::Station;
+use crate::pandora::{Song, Station};
 
 /// How much one step (a shortcut, a turn of the tray's scroll wheel) changes the volume.
 pub const VOLUME_STEP: f64 = 0.05;
@@ -31,6 +31,16 @@ pub fn neighbour<'a>(shown: &'a [Station], playing: Option<&str>, forward: bool)
         (Some(index), true) => shown.get(index + 1),
         (Some(index), false) => index.checked_sub(1).and_then(|index| shown.get(index)),
     }
+}
+
+/// The title and body of the song notification: the song, then artist and album, and whether it is
+/// liked.
+pub fn notification(song: &Song) -> (String, String) {
+    let mut body = format!("{} — {}", song.artist, song.album);
+    if song.rating == 1 {
+        body.push_str("\n♥ Liked");
+    }
+    (song.title.clone(), body)
 }
 
 #[cfg(test)]
@@ -115,5 +125,30 @@ mod tests {
             assert_eq!(token(neighbour(&[], playing, true)), None);
             assert_eq!(token(neighbour(&[], playing, false)), None);
         }
+    }
+
+    fn song(rating: i64) -> Song {
+        Song {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            rating,
+            ..Song::default()
+        }
+    }
+
+    #[test]
+    fn a_notification_names_the_song_artist_and_album() {
+        for rating in [0, -1, 2] {
+            assert_eq!(notification(&song(rating)), ("Song".into(), "Artist — Album".into()));
+        }
+    }
+
+    #[test]
+    fn a_notification_says_when_the_song_is_liked() {
+        assert_eq!(
+            notification(&song(1)),
+            ("Song".into(), "Artist — Album\n♥ Liked".into())
+        );
     }
 }
