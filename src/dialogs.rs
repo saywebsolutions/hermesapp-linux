@@ -14,12 +14,14 @@ use crate::settings::{PROXY_KINDS, proxy_uri};
 use crate::{APP_ID, autostart};
 
 const QUALITIES: [&str; 3] = ["high", "medium", "low"];
-/// The labels of `SORT_ORDERS`, in the same order.
-const SORT_LABELS: [&str; 4] = [
+/// The labels of `SORT_ORDERS`, in the same order. The station editor offers the first four only:
+/// seeds and ratings are not played.
+const SORT_LABELS: [&str; 5] = [
     "Date Created, Oldest First",
     "Date Created, Newest First",
     "Name, A to Z",
     "Name, Z to A",
+    "Last Played, Newest First",
 ];
 
 fn combo(title: &str, subtitle: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
@@ -282,7 +284,7 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
         .header_suffix(&add)
         .visible(false)
         .build();
-    let order = combo("Sort By", "", &SORT_LABELS, 0);
+    let order = combo("Sort By", "", &SORT_LABELS[..4], 0);
     let sort = adw::PreferencesGroup::builder().visible(false).build();
     sort.add(&order);
     let editor = Rc::new(Editor {

@@ -50,7 +50,8 @@ libadwaita 1.7; older versions are untested.
 ## What it does
 
 - Sign in; the password is kept in the desktop keyring (Secret Service)
-- Stations: list, filter, sort, play, create (search or genre), rename, delete
+- Stations: list, filter, sort (by name, date created or last played),
+  play, create (search or genre), rename, delete
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song" (with Undo for
   5 seconds before Pandora is told), volume
@@ -79,6 +80,8 @@ libadwaita 1.7; older versions are untested.
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
 (with its station and position) in `~/.local/state/hermes/now-playing.json`.
+When each station was last played is in
+`~/.local/state/hermes/last-played.json`.
 Album art is kept in `~/.cache/hermes/art`, up to 50 MB; past that the
 oldest pictures go.
 
@@ -154,7 +157,7 @@ Changed:
   quitting while one waits), stop or quit after the current song, the
   station actions, switching
   station by script, failures and retry (the automatic retry only as far as
-  whether it is pending), the history and the volume.
+  whether it is pending), the history, the stations last played and the volume.
   Saving and reading the Always on Top setting, and offering it only on
   X11, are tested. GStreamer, the window (the toast's Undo button
   included), the tray, MPRIS, the D-Bus wiring
@@ -232,7 +235,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
 - [ ] Choose which stations Shuffle draws from (#101, #201)
 - [x] Stop or quit after the current song (#338)
-- [ ] Sort stations by last played (#238, #329)
+- [x] Sort stations by last played (#238, #329)
 - [ ] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
 - [ ] Seeking within a song (#163)

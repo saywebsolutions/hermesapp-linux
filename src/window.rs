@@ -689,7 +689,11 @@ impl Window {
 
     fn refresh_stations(&self) {
         self.stations.remove_all();
-        let sorted = sort_stations(&self.app.pandora.stations(), &self.app.settings.get().sort);
+        let sorted = sort_stations(
+            &self.app.pandora.stations(),
+            &self.app.settings.get().sort,
+            &self.app.last_played(),
+        );
         for station in &sorted {
             let row = gtk::Box::builder().spacing(6).build();
             let name = label(&[]);

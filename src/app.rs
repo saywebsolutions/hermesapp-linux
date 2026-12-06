@@ -3,6 +3,7 @@
 //! each listens for [`Event`]s and calls the methods here.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -160,6 +161,9 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     history_path: PathBuf,
     now_playing_path: PathBuf,
     history: RefCell<Vec<Song>>,
+    last_played_path: PathBuf,
+    /// When each station was last played, by station id; see [`settings::load_last_played`].
+    last_played: RefCell<HashMap<String, i64>>,
     /// The genre stations, fetched once.
     pub genres: RefCell<Option<Vec<Genre>>>,
     screen: RefCell<Screen>,
@@ -178,7 +182,7 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
 
 impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     /// `player` makes the player once Pandora and the settings exist. `state_dir` holds the
-    /// history and the song playing at quit.
+    /// history, the song playing at quit and when each station was last played.
     pub fn new(
         settings: Settings,
         transport: T,
@@ -203,6 +207,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         let player = player(pandora.clone(), settings.clone())?;
         player.set_volume(settings.get().volume);
         let history_path = state_dir.join("history.json");
+        let last_played_path = state_dir.join("last-played.json");
         let app = Rc::new(App {
             settings,
             pandora,
@@ -212,6 +217,8 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             history: RefCell::new(settings::load_history(&history_path)),
             history_path,
             now_playing_path: state_dir.join("now-playing.json"),
+            last_played: RefCell::new(settings::load_last_played(&last_played_path)),
+            last_played_path,
             genres: RefCell::default(),
             screen: RefCell::new(Screen::Loading),
             failure: RefCell::default(),
@@ -259,6 +266,10 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
 
     pub fn history(&self) -> Vec<Song> {
         self.history.borrow().clone()
+    }
+
+    pub fn last_played(&self) -> HashMap<String, i64> {
+        self.last_played.borrow().clone()
     }
 
     pub fn after(&self) -> Option<After> {
@@ -407,7 +418,10 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                                 play,
                             } => {
                                 app.cancel_retry();
-                                app.player.resume(station, *song, position, play);
+                                app.player.resume(station.clone(), *song, position, play);
+                                if play {
+                                    app.played(&station);
+                                }
                                 app.emit(Event::Screen);
                             }
                             Launch::Nothing => {}
@@ -423,8 +437,9 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         self.cancel_retry();
         self.settings
             .update(|values| values.last_station = station.station_id.clone());
-        self.player.set_station(Some(station), true);
+        self.player.set_station(Some(station.clone()), true);
         self.player.play(); // same station again: just make sure it plays
+        self.played(&station);
         self.emit(Event::Screen);
     }
 
@@ -618,6 +633,19 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         if let Err(error) = settings::save_history(&self.history_path, &self.history.borrow()) {
             eprintln!("hermes: cannot save the history: {error}");
         }
+    }
+
+    /// Records that `station` plays now, for the "last played" order, and shows the stations again
+    /// once the player has it, so the playing row stays selected. Like the history, a failure
+    /// to save is only reported on standard error.
+    fn played(&self, station: &Station) {
+        self.last_played
+            .borrow_mut()
+            .insert(station.station_id.clone(), system_clock());
+        if let Err(error) = settings::save_last_played(&self.last_played_path, &self.last_played.borrow()) {
+            eprintln!("hermes: cannot save the stations played: {error}");
+        }
+        self.emit(Event::Stations);
     }
 
     /// Saves the current song at `position` seconds, or that there is none, for the next launch.
@@ -1176,6 +1204,45 @@ mod tests {
                 assert_eq!(f.app.screen(), Screen::Main);
             });
         }
+    }
+
+    #[test]
+    fn playing_a_station_records_when() {
+        launched("played", "", true, None, |f| {
+            assert!(f.app.last_played().is_empty());
+            f.forget();
+            let before = system_clock();
+            f.app.play(station("2"));
+            let after = system_clock();
+            let time = f.app.last_played()["2"];
+            assert!(before <= time && time <= after, "{time}");
+            assert_eq!(f.app.last_played().len(), 1);
+            assert_eq!(settings::load_last_played(&f.app.last_played_path), f.app.last_played());
+            assert!(f.emitted(Event::Stations));
+
+            // Read back at the next start.
+            let state_dir = f.app.last_played_path.parent().unwrap().to_path_buf();
+            let settings = Settings::load(state_dir.join("config.json"));
+            let keyring = Box::new(FakeKeyring::default());
+            let again: Rc<TestApp> = App::new(settings, server(), state_dir, keyring, |_, _| {
+                Ok(Rc::new(FakePlayer::default()))
+            })
+            .unwrap();
+            assert_eq!(again.last_played(), f.app.last_played());
+        });
+    }
+
+    #[test]
+    fn a_station_is_recorded_on_launch_only_when_it_plays() {
+        let ids = |f: &Fixture| -> Vec<String> { f.app.last_played().into_keys().collect() };
+        launched("played-launch", "1", true, None, |f| assert_eq!(ids(f), ["1"]));
+        launched("played-select", "1", false, None, |f| assert!(ids(f).is_empty()));
+        launched("played-resume", "1", true, Some(saved("1")), |f| {
+            assert_eq!(ids(f), ["1"])
+        });
+        launched("played-paused", "1", false, Some(saved("1")), |f| {
+            assert!(ids(f).is_empty())
+        });
     }
 
     #[test]
