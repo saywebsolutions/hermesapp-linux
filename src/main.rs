@@ -14,7 +14,7 @@ use hermes::player::{Playback, Player};
 use hermes::settings::{self, Settings};
 use hermes::tray::{self, Tray};
 use hermes::window::Window;
-use hermes::{APP_ID, controls, dialogs, keyring};
+use hermes::{APP_ID, controls, dialogs, keyring, scripting};
 
 const CSS: &str = ".hermes-play { min-width: 48px; min-height: 48px; }";
 
@@ -192,6 +192,7 @@ impl Ui {
             }
         });
         ui.pause_on_suspend();
+        ui.export_scripting();
         ui.pause_on_lock();
         ui.app.start();
         Ok(ui)
@@ -270,6 +271,46 @@ impl Ui {
             notification.set_body(Some(&body));
             notification.add_button("Skip", "app.next");
             self.application.send_notification(Some("song"), &notification);
+        }
+    }
+
+    /// The `org.hermesapp.Hermes` interface for scripts, beside the application's own on its bus
+    /// name and path. What it answers is decided in `scripting`.
+    fn export_scripting(self: &Rc<Self>) {
+        let Some(connection) = self.application.dbus_connection() else {
+            return;
+        };
+        let node = gio::DBusNodeInfo::for_xml(scripting::XML).expect("the interface description is valid");
+        let interface = node.interfaces().first().expect("one interface").clone();
+        let weak = Rc::downgrade(self);
+        let registered = connection
+            .register_object(scripting::PATH, &interface)
+            .method_call(move |_, _, _, _, method, parameters, invocation| {
+                let Some(ui) = weak.upgrade() else { return };
+                let app = &ui.app;
+                match method {
+                    "CurrentSong" => {
+                        let reply = scripting::song_reply(app.player.song().as_ref(), app.player.station().as_ref());
+                        invocation.return_value(Some(&(reply,).to_variant()));
+                    }
+                    "Stations" => {
+                        let list = scripting::station_list(&app.pandora.stations(), &app.settings.get().sort);
+                        invocation.return_value(Some(&(list,).to_variant()));
+                    }
+                    "PlayStation" => {
+                        let (wanted,) = parameters.get::<(String,)>().unwrap_or_default();
+                        match app.switch_station(&wanted) {
+                            Ok(()) => invocation.return_value(None),
+                            Err(message) => invocation.return_dbus_error(scripting::UNKNOWN_STATION, &message),
+                        }
+                    }
+                    _ => unreachable!("a method that is not in scripting::XML"),
+                }
+            })
+            .build();
+        // It stays registered as long as the connection: nothing to keep.
+        if let Err(error) = registered {
+            eprintln!("hermes: no scripting interface: {error}");
         }
     }
 
