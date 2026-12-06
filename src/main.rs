@@ -142,6 +142,7 @@ impl Ui {
             settings::state_dir(),
             Box::new(keyring::SecretService),
             Player::new,
+            Box::new(|seconds| glib::timeout_future_seconds(seconds)),
         )?;
         let display = gdk::Display::default().ok_or("no display")?;
         gtk::IconTheme::for_display(&display).add_search_path(icons_dir());
