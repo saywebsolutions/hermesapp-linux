@@ -66,6 +66,8 @@ struct Ui {
     unmuted: Cell<Option<f64>>,
     /// The screen lock paused the music, so the unlock plays it again. Not saved across restarts.
     paused_by_lock: Cell<bool>,
+    /// The cookie of the suspend block while it is held.
+    inhibit_cookie: Cell<Option<u32>>,
     _mpris: Rc<Mpris>,
     /// Keeps the application running while the window is hidden.
     _hold: gio::ApplicationHoldGuard,
@@ -112,6 +114,7 @@ fn main() -> glib::ExitCode {
             glib::MainContext::default().block_on(ui.app.send_tired());
             ui.app.save_history();
             ui.app.save_now_playing(ui.app.player.position().unwrap_or(0.0));
+            ui.keep_awake(true);
             ui.app.player.stop();
         }
     });
@@ -159,6 +162,7 @@ impl Ui {
             tray_online: Cell::new(false),
             unmuted: Cell::new(None),
             paused_by_lock: Cell::new(false),
+            inhibit_cookie: Cell::new(None),
             _hold: application.hold(),
         });
 
@@ -265,6 +269,29 @@ impl Ui {
         }
     }
 
+    /// Asks the desktop not to suspend while music plays, with the setting on, and takes it back
+    /// otherwise. The screen may still switch off.
+    fn keep_awake(&self, quitting: bool) {
+        let enabled = self.app.settings.get().keep_awake;
+        let inhibited = self.inhibit_cookie.get().is_some();
+        match controls::keep_awake(enabled, self.app.player.playing(), quitting, inhibited) {
+            Some(true) => {
+                let cookie = self.application.inhibit(
+                    None::<&gtk::Window>,
+                    gtk::ApplicationInhibitFlags::SUSPEND,
+                    Some("Playing music"),
+                );
+                self.inhibit_cookie.set((cookie != 0).then_some(cookie));
+            }
+            Some(false) => {
+                if let Some(cookie) = self.inhibit_cookie.take() {
+                    self.application.uninhibit(cookie);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn on_event(&self, event: &Event) {
         match event {
             Event::Quit => return self.application.quit(),
@@ -279,6 +306,7 @@ impl Ui {
             }
             _ => {}
         }
+        self.keep_awake(false);
         let player = &self.app.player;
         let song = player.song();
         if let Some(tray) = self.tray.get() {
