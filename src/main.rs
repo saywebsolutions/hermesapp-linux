@@ -259,8 +259,10 @@ impl Ui {
             && self.app.settings.get().notify
             && !(self.window.window.is_visible() && self.window.window.is_active())
         {
-            let notification = gio::Notification::new(&song.title);
-            notification.set_body(Some(&format!("{} — {}", song.artist, song.album)));
+            let (title, body) = controls::notification(&song);
+            let notification = gio::Notification::new(&title);
+            notification.set_body(Some(&body));
+            notification.add_button("Skip", "app.next");
             self.application.send_notification(Some("song"), &notification);
         }
     }

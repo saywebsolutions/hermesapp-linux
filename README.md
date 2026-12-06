@@ -110,10 +110,10 @@ Changed:
   the settings, history and autostart files against a temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations) are tested as functions. The app logic is tested with a
-  stand-in player, keyring and Pandora server: what happens to the last
-  station and the saved song at start-up. GStreamer, the window, the tray and MPRIS have no
-  automated tests.
+  stations; what the song notification says) are tested as functions. The
+  app logic is tested with a stand-in player, keyring and Pandora server:
+  what happens to the last station and the saved song at start-up.
+  GStreamer, the window, the tray and MPRIS have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -160,7 +160,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Proxy preferences: HTTP and SOCKS, optionally for audio too
       (#48, #94, #192, PR 290)
 - [x] Resume the same song and position after a restart
-- [ ] Notifications: Skip button, show whether the song is liked
+- [x] Notifications: Skip button, show whether the song is liked
       (#86, PR 93, PR 273)
 - [x] Keyboard: volume up/down/mute shortcuts, move between stations
       (#138, PR 29, PR 30, PR 139)
@@ -169,7 +169,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
       (#266, #305, #310, #333)
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
 - [ ] Lyrics lookup for a history song (#77)
-- [ ] Larger view of the album art (PR 142, PR 360)
+- [x] Larger view of the album art (PR 142, PR 360)
 - [ ] Scripting: read the current song and station list, and switch
       station, over D-Bus (#23, #157, #174)
 - [ ] Always on top (#105); X11 only, Wayland does not allow it

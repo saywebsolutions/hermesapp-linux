@@ -186,6 +186,7 @@ impl Window {
             .content_fit(gtk::ContentFit::Cover)
             .can_shrink(true)
             .build();
+        art.set_cursor_from_name(Some("pointer"));
         let placeholder = gtk::Image::builder()
             .icon_name("audio-x-generic-symbolic")
             .pixel_size(96)
@@ -427,6 +428,14 @@ impl Window {
         self.status_button.connect_clicked(on!(|this, _| this.app.retry()));
         self.like.connect_clicked(on!(|this, _| this.app.like()));
         self.dislike.connect_clicked(on!(|this, _| this.app.dislike()));
+        // The picture is only shown, and so only clicked, when there is art; the placeholder is not.
+        let click = gtk::GestureClick::new();
+        click.connect_released(on!(|this, _, _, _, _| {
+            if let Some(art) = this.art.paintable() {
+                dialogs::art(&this.window, &art);
+            }
+        }));
+        self.art.add_controller(click);
         self.filter
             .connect_search_changed(on!(|this, _| this.stations.invalidate_filter()));
         self.volume.connect_value_changed(on!(|this, _, value| {
