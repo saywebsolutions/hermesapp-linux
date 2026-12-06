@@ -8,8 +8,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
 use crate::app::{App, Event, Screen};
-use crate::dialogs;
 use crate::pandora::{Song, Station, sort_stations};
+use crate::{controls, dialogs};
 
 fn clock(seconds: Option<f64>) -> String {
     match seconds {
@@ -438,10 +438,8 @@ impl Window {
         let weak = Rc::downgrade(self);
         self.stations.set_filter_func(move |row| {
             let Some(this) = weak.upgrade() else { return true };
-            let wanted = this.filter.text().trim().to_lowercase();
             let rows = this.rows.borrow();
-            rows.get(row.index() as usize)
-                .is_none_or(|station| station.name.to_lowercase().contains(&wanted))
+            rows.get(row.index() as usize).is_none_or(|station| this.shows(station))
         });
         self.app.listen(on!(|this, event| this.on_event(event)));
         let weak = Rc::downgrade(self);
@@ -663,6 +661,27 @@ impl Window {
             .position(|station| playing.as_ref().is_some_and(|p| p.token == station.token));
         let row = index.and_then(|index| self.stations.row_at_index(index as i32));
         self.stations.select_row(row.as_ref()); // None clears the selection
+    }
+
+    /// Whether the filter lets the station's row show.
+    fn shows(&self, station: &Station) -> bool {
+        let wanted = self.filter.text().trim().to_lowercase();
+        station.name.to_lowercase().contains(&wanted)
+    }
+
+    /// Plays the station after (`forward`) or before the playing one, among the rows shown.
+    pub fn step_station(&self, forward: bool) {
+        let shown: Vec<Station> = self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|station| self.shows(station))
+            .cloned()
+            .collect();
+        let playing = self.app.player.station().map(|station| station.token);
+        if let Some(station) = controls::neighbour(&shown, playing.as_deref(), forward) {
+            self.play(station.clone());
+        }
     }
 
     fn play(&self, station: Station) {

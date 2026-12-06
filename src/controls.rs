@@ -1,0 +1,119 @@
+//! The rules behind the volume and station shortcuts.
+
+use crate::pandora::Station;
+
+/// How much one step (a shortcut, a turn of the tray's scroll wheel) changes the volume.
+pub const VOLUME_STEP: f64 = 0.05;
+
+/// The volume one step up or down from `volume`, kept between 0.0 and 1.0.
+pub fn step_volume(volume: f64, up: bool) -> f64 {
+    let step = if up { VOLUME_STEP } else { -VOLUME_STEP };
+    (volume + step).clamp(0.0, 1.0)
+}
+
+/// Mute or unmute: the new volume, and the level to remember for the next unmute. Above silence
+/// it mutes and remembers the level; at silence it goes back to the remembered level, or to full.
+pub fn mute(volume: f64, remembered: Option<f64>) -> (f64, Option<f64>) {
+    if volume > 0.0 {
+        (0.0, Some(volume))
+    } else {
+        (remembered.unwrap_or(1.0), None)
+    }
+}
+
+/// The station after (`forward`) or before the playing one in `shown`, the list as it is shown.
+/// Without a playing station in the list, the first or the last. Nothing past either end.
+pub fn neighbour<'a>(shown: &'a [Station], playing: Option<&str>, forward: bool) -> Option<&'a Station> {
+    let index = playing.and_then(|token| shown.iter().position(|station| station.token == token));
+    match (index, forward) {
+        (None, true) => shown.first(),
+        (None, false) => shown.last(),
+        (Some(index), true) => shown.get(index + 1),
+        (Some(index), false) => index.checked_sub(1).and_then(|index| shown.get(index)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_volume_step_is_a_twentieth() {
+        assert!(close(step_volume(0.5, true), 0.55));
+        assert!(close(step_volume(0.5, false), 0.45));
+    }
+
+    #[test]
+    fn the_volume_stays_between_silence_and_full() {
+        assert_eq!(step_volume(1.0, true), 1.0);
+        assert_eq!(step_volume(0.0, false), 0.0);
+        assert_eq!(step_volume(0.98, true), 1.0);
+        assert_eq!(step_volume(0.02, false), 0.0);
+    }
+
+    #[test]
+    fn mute_remembers_the_level_and_unmute_brings_it_back() {
+        assert_eq!(mute(0.4, None), (0.0, Some(0.4)));
+        assert_eq!(mute(0.4, Some(0.7)), (0.0, Some(0.4)));
+        assert_eq!(mute(0.0, Some(0.4)), (0.4, None));
+    }
+
+    #[test]
+    fn unmute_without_a_remembered_level_is_full_volume() {
+        assert_eq!(mute(0.0, None), (1.0, None));
+    }
+
+    fn stations(tokens: &[&str]) -> Vec<Station> {
+        tokens
+            .iter()
+            .map(|token| Station {
+                token: token.to_string(),
+                station_id: String::new(),
+                name: token.to_string(),
+                created: 0,
+                shared: false,
+                allow_rename: true,
+                is_quickmix: false,
+            })
+            .collect()
+    }
+
+    fn token(station: Option<&Station>) -> Option<&str> {
+        station.map(|station| station.token.as_str())
+    }
+
+    #[test]
+    fn next_and_previous_are_the_neighbours_in_the_list() {
+        let shown = stations(&["a", "b", "c"]);
+        assert_eq!(token(neighbour(&shown, Some("b"), true)), Some("c"));
+        assert_eq!(token(neighbour(&shown, Some("b"), false)), Some("a"));
+    }
+
+    #[test]
+    fn nothing_past_either_end() {
+        let shown = stations(&["a", "b", "c"]);
+        assert_eq!(token(neighbour(&shown, Some("c"), true)), None);
+        assert_eq!(token(neighbour(&shown, Some("a"), false)), None);
+    }
+
+    #[test]
+    fn without_a_playing_station_in_the_list_the_first_or_the_last() {
+        let shown = stations(&["a", "b", "c"]);
+        for playing in [None, Some("x")] {
+            assert_eq!(token(neighbour(&shown, playing, true)), Some("a"));
+            assert_eq!(token(neighbour(&shown, playing, false)), Some("c"));
+        }
+    }
+
+    #[test]
+    fn an_empty_list_gives_nothing() {
+        for playing in [None, Some("a")] {
+            assert_eq!(token(neighbour(&[], playing, true)), None);
+            assert_eq!(token(neighbour(&[], playing, false)), None);
+        }
+    }
+}

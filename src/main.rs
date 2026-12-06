@@ -11,13 +11,13 @@ use hermes::app::{App, Event};
 use hermes::mpris::Mpris;
 use hermes::tray::{self, Tray};
 use hermes::window::Window;
-use hermes::{APP_ID, dialogs};
+use hermes::{APP_ID, controls, dialogs};
 
 const CSS: &str = ".hermes-play { min-width: 48px; min-height: 48px; }";
 
 /// (name, accelerator). Every action is also reachable from outside the app:
 /// `gapplication action org.hermesapp.Hermes next`.
-const ACTIONS: [(&str, &str); 13] = [
+const ACTIONS: [(&str, &str); 18] = [
     ("playpause", "<Primary>space"),
     ("play", ""),
     ("pause", ""),
@@ -25,6 +25,11 @@ const ACTIONS: [(&str, &str); 13] = [
     ("like", "<Primary>l"),
     ("dislike", "<Primary>d"),
     ("tired", "<Primary>t"),
+    ("volume-up", "<Primary>Up"),
+    ("volume-down", "<Primary>Down"),
+    ("mute", "<Primary>m"),
+    ("next-station", "<Primary>Page_Down"),
+    ("previous-station", "<Primary>Page_Up"),
     ("new-station", "<Primary>n"),
     ("preferences", "<Primary>comma"),
     ("sign-out", ""),
@@ -43,6 +48,8 @@ struct Ui {
     tray: OnceCell<Tray>,
     /// A tray shows the item, so the window can be closed and found again.
     tray_online: Cell<bool>,
+    /// The volume before mute, for unmute. Not saved across restarts.
+    unmuted: Cell<Option<f64>>,
     _mpris: Rc<Mpris>,
     /// Keeps the application running while the window is hidden.
     _hold: gio::ApplicationHoldGuard,
@@ -123,6 +130,7 @@ impl Ui {
             app,
             tray: OnceCell::new(),
             tray_online: Cell::new(false),
+            unmuted: Cell::new(None),
             _hold: application.hold(),
         });
 
@@ -186,6 +194,15 @@ impl Ui {
             "like" => app.like(),
             "dislike" => app.dislike(),
             "tired" => app.tired(),
+            "volume-up" => app.set_volume(controls::step_volume(app.player.volume(), true)),
+            "volume-down" => app.set_volume(controls::step_volume(app.player.volume(), false)),
+            "mute" => {
+                let (volume, unmuted) = controls::mute(app.player.volume(), self.unmuted.get());
+                self.unmuted.set(unmuted);
+                app.set_volume(volume);
+            }
+            "next-station" => window.step_station(true),
+            "previous-station" => window.step_station(false),
             "new-station" => window.new_station(),
             "preferences" => dialogs::preferences(&window.window, app),
             "sign-out" => app.sign_out(),
@@ -208,7 +225,7 @@ impl Ui {
             Dislike => self.act("dislike"),
             Tired => self.act("tired"),
             Quit => self.application.quit(),
-            Volume(change) => self.app.set_volume(self.app.player.volume() + change),
+            Volume(up) => self.app.set_volume(controls::step_volume(self.app.player.volume(), up)),
             Online(online) => self.tray_online.set(online),
         }
     }
