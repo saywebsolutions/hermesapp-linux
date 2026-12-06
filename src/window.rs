@@ -8,6 +8,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
 use crate::app::{App, Event, Screen};
+use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, sort_stations};
 use crate::player::Playback;
@@ -493,14 +494,16 @@ impl Window {
                 }
             })
         };
-        let rate = |liked: bool| -> Box<dyn Fn(&Rc<Window>, Option<&glib::Variant>)> {
+        // An action on the history song at the index it is given, if there is one.
+        let history = |run: Box<dyn Fn(&Rc<Window>, Song)>| -> Box<dyn Fn(&Rc<Window>, Option<&glib::Variant>)> {
             Box::new(move |this, index| {
                 let index = index.and_then(|index| index.get::<i32>()).unwrap_or(-1);
                 if let Some(song) = this.app.history().get(index as usize) {
-                    this.app.rate(song.clone(), liked);
+                    run(this, song.clone());
                 }
             })
         };
+        let rate = |liked: bool| history(Box::new(move |this, song| this.app.rate(song, liked)));
         let text = Some(glib::VariantTy::STRING);
         add(
             "station-rename",
@@ -519,6 +522,11 @@ impl Window {
         );
         add("history-like", Some(glib::VariantTy::INT32), rate(true));
         add("history-dislike", Some(glib::VariantTy::INT32), rate(false));
+        add(
+            "history-lyrics",
+            Some(glib::VariantTy::INT32),
+            history(Box::new(|this, song| dialogs::lyrics(&this.window, &this.http, &song))),
+        );
         add(
             "open-url",
             text,
@@ -772,7 +780,7 @@ impl Window {
             self.art_url.clone(),
         );
         glib::spawn_future_local(async move {
-            let Some(data) = http.get(&url).await else { return };
+            let Ok(data) = http.get(&url).await else { return };
             if *shown.borrow() != url {
                 return; // another song has started meanwhile
             }
@@ -841,6 +849,7 @@ impl Window {
                 "win.history-dislike",
                 &index,
             ));
+            section.append_item(&menu_item("Lyrics", "win.history-lyrics", &index));
             menu.append_section(None, &section);
             let section = gio::Menu::new();
             for (text, url) in [

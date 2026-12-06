@@ -54,6 +54,9 @@ libadwaita 1.7; older versions are untested.
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song", volume
 - History of the last 20 songs, with ratings and links to Pandora
+- Lyrics of a song in the history, from [LRCLIB](https://lrclib.net), a
+  free service that needs no key or account. Only the song's artist, title
+  and album are sent to it
 - Resumes the last station on launch, with the song and position it was
   at when Hermes quit (or only selects it, paused there, with Play on
   launch off in Preferences); pauses when the computer suspends, and, if
@@ -65,8 +68,9 @@ libadwaita 1.7; older versions are untested.
 - Start at login, hidden in the tray (a switch in Preferences, or
   `hermes --hidden`)
 - MPRIS: media keys, desktop media controls, `playerctl`
-- An HTTP or SOCKS proxy in Preferences for the Pandora calls and album
-  art, and optionally the audio; without one the system proxy applies
+- An HTTP or SOCKS proxy in Preferences for the Pandora calls, album art
+  and lyrics, and optionally the audio; without one the system proxy
+  applies
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -133,8 +137,10 @@ Changed:
   up; what a rating does; the history; volume steps, mute and moving between
   stations; what the song notification says; pausing on screen lock;
   checking the proxy settings; what the D-Bus scripting methods answer) are
-  tested as functions. The app logic is tested with a stand-in player,
-  keyring and Pandora server: start-up (the last station and the saved
+  tested as functions. The lyrics lookup (the request, and the answers
+  found, not found, broken and failed) is tested against a stand-in
+  server. The app logic is tested with a stand-in player, keyring and
+  Pandora server: start-up (the last station and the saved
   song), signing in and out, ratings, tired, the station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history and the volume.
@@ -143,13 +149,14 @@ Changed:
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
-- Not yet exercised: the dialogs (the proxy settings included), ratings,
-  the shared-station mark, notifications, pause on suspend, pause on screen
-  lock, start at login, Play on launch switched off, resuming the saved
-  song and its position (or falling back to a new song when its stream has
-  expired), recovery from errors, and the D-Bus scripting interface on a
-  real bus. No traffic has gone through a real HTTP or SOCKS proxy, for the
-  Pandora calls or the audio.
+- Not yet exercised: the dialogs (the proxy settings and the lyrics
+  included), ratings, the shared-station mark, notifications, pause on
+  suspend, pause on screen lock, start at login, Play on launch switched
+  off, resuming the saved song and its position (or falling back to a new
+  song when its stream has expired), recovery from errors, and the D-Bus
+  scripting interface on a real bus. LRCLIB itself has never been called.
+  No traffic has gone through a real HTTP or SOCKS proxy, for the Pandora
+  calls, the lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
   checksum, and on a clean Ubuntu 24.04 with only the packages above every
   library was found and the program started. It has not been used there
@@ -197,7 +204,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Station editor: sort seeds and ratings by name or date
       (#266, #305, #310, #333)
 - [x] Station editor: refuse duplicate seeds (#320, PR 324)
-- [ ] Lyrics lookup for a history song (#77)
+- [x] Lyrics lookup for a history song (#77)
 - [x] Larger view of the album art (PR 142, PR 360)
 - [x] Scripting: read the current song and station list, and switch
       station, over D-Bus (#23, #157, #174)

@@ -182,7 +182,7 @@ pub fn decrypt(hex: &str, key: &str) -> Option<Vec<u8>> {
 }
 
 /// Percent-encodes everything but the unreserved characters, for a query value.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
