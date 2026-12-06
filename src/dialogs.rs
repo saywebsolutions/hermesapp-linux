@@ -7,7 +7,9 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::app::{App, Event};
+use crate::net::Http;
 use crate::pandora::{Entry, SORT_ORDERS, Station, StationInfo, has_seed, sort_entries};
+use crate::settings::{PROXY_KINDS, proxy_uri};
 use crate::{APP_ID, autostart};
 
 const QUALITIES: [&str; 3] = ["high", "medium", "low"];
@@ -439,7 +441,7 @@ impl Editor {
     }
 }
 
-pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
+pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, http: &Http) {
     let values = app.settings.get();
     let position = |values: &[&str], current: &str| values.iter().position(|value| *value == current).unwrap_or(0);
 
@@ -507,10 +509,60 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
     });
     system.add(&login);
 
+    let proxy = adw::PreferencesGroup::builder()
+        .title("Proxy")
+        .description("Without one, the system proxy settings apply")
+        .build();
+    let kind = combo(
+        "Kind",
+        "",
+        &["None", "HTTP", "SOCKS"],
+        position(&PROXY_KINDS, &values.proxy_kind),
+    );
+    let host = adw::EntryRow::builder().title("Host").text(&values.proxy_host).build();
+    let port = adw::EntryRow::builder()
+        .title("Port")
+        .text(values.proxy_port.map(|port| port.to_string()).unwrap_or_default())
+        .build();
+    let audio = adw::SwitchRow::builder()
+        .title("Audio too")
+        .subtitle("Takes effect with the next song")
+        .active(values.proxy_audio)
+        .build();
+    let apply = gtk::Button::builder()
+        .label("Apply")
+        .valign(gtk::Align::Center)
+        .css_classes(["suggested-action"])
+        .build();
+    let (settings, http, toasts) = (app.settings.clone(), http.clone(), dialog.clone());
+    let fields = (kind.clone(), host.clone(), port.clone(), audio.clone());
+    apply.connect_clicked(move |_| {
+        let (kind, host, port, audio) = &fields;
+        let kind = PROXY_KINDS[kind.selected() as usize];
+        let uri = match proxy_uri(kind, &host.text(), &port.text()) {
+            Ok(uri) => uri,
+            Err(error) => return toasts.add_toast(adw::Toast::new(&glib::markup_escape_text(&error))),
+        };
+        settings.update(|values| {
+            values.proxy_kind = kind.to_string();
+            values.proxy_host = host.text().trim().to_string();
+            values.proxy_port = port.text().trim().parse().ok();
+            values.proxy_audio = audio.is_active();
+        });
+        http.set_proxy(uri.as_deref());
+        toasts.add_toast(adw::Toast::new("Proxy saved"));
+    });
+    proxy.add(&kind);
+    proxy.add(&host);
+    proxy.add(&port);
+    proxy.add(&audio);
+    proxy.set_header_suffix(Some(&apply));
+
     let page = adw::PreferencesPage::new();
     page.add(&playback);
     page.add(&stations);
     page.add(&system);
+    page.add(&proxy);
     dialog.add(&page);
     dialog.present(Some(parent));
 }
