@@ -620,6 +620,14 @@ impl Window {
             name.set_hexpand(true);
             name.set_tooltip_text(Some(&station.name));
             row.append(&name);
+            if station.shared {
+                row.append(
+                    &gtk::Image::builder()
+                        .icon_name("emblem-shared-symbolic")
+                        .tooltip_text("Shared station")
+                        .build(),
+                );
+            }
             if !station.is_quickmix {
                 let menu = gio::Menu::new();
                 let token = station.token.to_variant();
