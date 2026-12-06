@@ -82,6 +82,8 @@ Settings are in `~/.config/hermes/config.json`, history in
 (with its station and position) in `~/.local/state/hermes/now-playing.json`.
 When each station was last played is in
 `~/.local/state/hermes/last-played.json`.
+Album art is kept in `~/.cache/hermes/art`, up to 50 MB; past that the
+oldest pictures go.
 
 ### Scripting
 
@@ -139,7 +141,9 @@ Changed:
 ## Testing status
 
 - `make test` runs the API client against an in-process fake server, and
-  the settings, history and autostart files against a temporary folder.
+  the settings, history and autostart files and the album art cache
+  (found, not found, over its size limit, a broken file) against a
+  temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
   stations; what follows the end of a song; what the song notification says; pausing on screen lock;
@@ -237,7 +241,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Seeking within a song (#163)
 - [ ] Recognise ads and show them as such rather than dropping them
       (#189, #206)
-- [ ] Cache album art on disk (#179)
+- [x] Cache album art on disk (#179)
 - [ ] Skip songs heard within the last few plays (#356)
 - [x] Make "tired of this song" harder to trigger by accident: undo
       toast or no default shortcut (#352)
