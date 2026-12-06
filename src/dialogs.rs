@@ -471,6 +471,14 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
     let settings = app.settings.clone();
     launch.connect_active_notify(move |row| settings.update(|values| values.play_on_launch = row.is_active()));
     playback.add(&launch);
+    let lock = adw::SwitchRow::builder()
+        .title("Pause on screen lock")
+        .subtitle("Pause when the screen locks and play again on unlock")
+        .active(values.pause_on_lock)
+        .build();
+    let settings = app.settings.clone();
+    lock.connect_active_notify(move |row| settings.update(|values| values.pause_on_lock = row.is_active()));
+    playback.add(&lock);
 
     let stations = adw::PreferencesGroup::builder().title("Stations").build();
     let sort = combo("Sort By", "", &SORT_LABELS, position(&SORT_ORDERS, &values.sort));
