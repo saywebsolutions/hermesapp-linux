@@ -97,6 +97,7 @@ fn main() -> glib::ExitCode {
     application.connect_shutdown(move |_| {
         if let Some(ui) = ui.get() {
             ui.app.save_history();
+            ui.app.save_now_playing(ui.app.player.position().unwrap_or(0.0));
             ui.app.player.stop();
         }
     });
@@ -122,7 +123,7 @@ impl Ui {
         let app = App::new(
             Settings::load(settings::config_path()),
             http.clone(),
-            settings::history_path(),
+            settings::state_dir(),
             Box::new(keyring::SecretService),
             Player::new,
         )?;
