@@ -39,6 +39,27 @@ fn recovery(tries: u32, failed_songs: u32) -> Recovery {
     }
 }
 
+/// What a click or drag on the progress bar does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seek {
+    /// Go to this many seconds into the song.
+    To(f64),
+    /// Go on to the next song.
+    Next,
+    /// Nothing: the song's length is not known yet.
+    Nothing,
+}
+
+/// Where `fraction` of the bar is in a song of `duration` seconds. Left of the bar is the start; the
+/// end, or past it, is the next song.
+pub fn seek_target(fraction: f64, duration: Option<f64>) -> Seek {
+    match duration {
+        None => Seek::Nothing,
+        Some(_) if fraction >= 1.0 => Seek::Next,
+        Some(duration) => Seek::To(fraction.max(0.0) * duration),
+    }
+}
+
 pub enum Event {
     /// A new song started, or playback stopped.
     Song,
@@ -66,6 +87,8 @@ pub trait Playback {
     fn next(self: &Rc<Self>);
     /// Play `song` now from its start; the queued songs stay and follow it.
     fn play_song(self: &Rc<Self>, song: Song);
+    /// Go to `position` seconds into the current song.
+    fn seek(&self, position: f64);
     /// Drop queued songs, e.g. after a dislike: they are probably related to the disliked one.
     fn clear_queue(&self);
     fn stop(self: &Rc<Self>);
@@ -454,6 +477,13 @@ impl Playback for Player {
         self.emit(Event::State);
     }
 
+    fn seek(&self, position: f64) {
+        let position = gst::ClockTime::from_nseconds((position * 1e9) as u64);
+        let _ = self
+            .bin
+            .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, position);
+    }
+
     fn clear_queue(&self) {
         self.state.borrow_mut().queue.clear();
     }
@@ -505,5 +535,24 @@ mod tests {
         assert_eq!(recovery(RETRIES_PER_SONG, MAX_FAILED_SONGS - 1), Recovery::GiveUp);
         // Even then, a song gets its tries first.
         assert_eq!(recovery(0, MAX_FAILED_SONGS - 1), Recovery::Retry);
+    }
+
+    #[test]
+    fn a_place_on_the_bar_is_a_place_in_the_song() {
+        assert_eq!(seek_target(0.0, Some(200.0)), Seek::To(0.0));
+        assert_eq!(seek_target(0.5, Some(200.0)), Seek::To(100.0));
+        assert_eq!(seek_target(-0.2, Some(200.0)), Seek::To(0.0));
+    }
+
+    #[test]
+    fn the_end_of_the_bar_or_past_it_is_the_next_song() {
+        assert_eq!(seek_target(1.0, Some(200.0)), Seek::Next);
+        assert_eq!(seek_target(1.3, Some(200.0)), Seek::Next);
+    }
+
+    #[test]
+    fn the_bar_does_nothing_before_the_length_is_known() {
+        assert_eq!(seek_target(0.5, None), Seek::Nothing);
+        assert_eq!(seek_target(1.0, None), Seek::Nothing);
     }
 }
