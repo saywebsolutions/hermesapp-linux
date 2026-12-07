@@ -1,5 +1,5 @@
 //! The rules behind the volume and station shortcuts, the song notification, the song link, the
-//! screen lock, the suspend block and the compact window.
+//! screen lock, the suspend block, the compact window and the account line of the main menu.
 
 use crate::pandora::{Song, Station};
 
@@ -115,6 +115,13 @@ pub fn window_size(compact: bool, before: Option<(i32, i32)>) -> (i32, i32) {
     } else {
         before.unwrap_or(FULL_SIZE)
     }
+}
+
+/// The account line of the main menu: the signed-in user name, and whether the account is a
+/// subscriber, as Pandora said at sign-in.
+pub fn account(username: &str, subscriber: bool) -> String {
+    let kind = if subscriber { "Subscriber" } else { "Free account" };
+    format!("{username} · {kind}")
 }
 
 #[cfg(test)]
@@ -323,5 +330,11 @@ mod tests {
         assert_eq!(window_size(true, Some((1000, 800))), (360, 400));
         assert_eq!(window_size(false, Some((1000, 800))), (1000, 800));
         assert_eq!(window_size(false, None), (880, 660));
+    }
+
+    #[test]
+    fn the_account_line_names_the_user_and_the_kind_of_account() {
+        assert_eq!(account("me@example.com", true), "me@example.com · Subscriber");
+        assert_eq!(account("me@example.com", false), "me@example.com · Free account");
     }
 }
