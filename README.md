@@ -65,6 +65,8 @@ libadwaita 1.7; older versions are untested.
   at when Hermes quit (or only selects it, paused there, with Play on
   launch off in Preferences); pauses when the computer suspends, and, if
   switched on in Preferences, when the screen locks, playing again on unlock
+- If switched on in Preferences, skips a song with the same title and
+  artist as one of the last 10 played (at most 3 in a row)
 - If switched on in Preferences, keeps the computer from suspending while
   music plays (the screen may still switch off)
 - Desktop notifications for new songs
@@ -148,7 +150,7 @@ Changed:
   temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what follows the end of a song; what the song notification says; pausing on screen lock;
+  stations; what follows the end of a song; skipping songs heard recently; what the song notification says; pausing on screen lock;
   when to block suspend while playing and when to release it;
   checking the proxy settings; what the D-Bus scripting methods answer;
   what a station export file holds) are
@@ -159,7 +161,7 @@ Changed:
   song), signing in and out, ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
   quitting while one waits), bookmarking a song or its artist, stop or
-  quit after the current song, the
+  quit after the current song, skipping songs heard recently, the
   station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history, the stations last played and the volume.
@@ -182,7 +184,7 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), Stop or Quit After This Song, and bookmarks. LRCLIB itself has never been called. No traffic has
+  absence on Wayland), Stop or Quit After This Song, bookmarks, and the Skip Songs Heard Recently switch in Preferences. LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -251,7 +253,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Recognise ads and show them as such rather than dropping them
       (#189, #206)
 - [x] Cache album art on disk (#179)
-- [ ] Skip songs heard within the last few plays (#356)
+- [x] Skip songs heard within the last few plays (#356)
 - [x] Make "tired of this song" harder to trigger by accident: undo
       toast or no default shortcut (#352)
 - [ ] Compact window mode (#323)

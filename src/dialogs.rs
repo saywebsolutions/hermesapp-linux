@@ -6,7 +6,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::app::{App, Event};
+use crate::app::{App, Event, RECENT_SONGS};
 use crate::lyrics::{lookup, shown};
 use crate::net::Http;
 use crate::pandora::{Entry, SORT_ORDERS, Song, Station, StationInfo, export_station, has_seed, sort_entries};
@@ -519,6 +519,14 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, http: &Http) {
     let settings = app.settings.clone();
     lock.connect_active_notify(move |row| settings.update(|values| values.pause_on_lock = row.is_active()));
     playback.add(&lock);
+    let skip = adw::SwitchRow::builder()
+        .title("Skip songs heard recently")
+        .subtitle(format!("Skip a song that is among the last {RECENT_SONGS} played"))
+        .active(values.skip_recent)
+        .build();
+    let settings = app.settings.clone();
+    skip.connect_active_notify(move |row| settings.update(|values| values.skip_recent = row.is_active()));
+    playback.add(&skip);
     let awake = adw::SwitchRow::builder()
         .title("Keep the computer awake while playing")
         .subtitle("The screen may still switch off")
