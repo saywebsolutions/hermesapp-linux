@@ -719,6 +719,32 @@ fn seeds_feedback_and_tired() {
 }
 
 #[test]
+fn bookmarks() {
+    let (server, client) = loaded();
+    run(client.bookmark_song("t")).unwrap();
+    assert_eq!(
+        (server.last().0.as_str(), &server.last().1["trackToken"]),
+        ("bookmark.addSongBookmark", &json!("t"))
+    );
+    run(client.bookmark_artist("u")).unwrap();
+    assert_eq!(
+        (server.last().0.as_str(), &server.last().1["trackToken"]),
+        ("bookmark.addArtistBookmark", &json!("u"))
+    );
+
+    server.fail("bookmark.addSongBookmark", 1000);
+    assert_eq!(
+        run(client.bookmark_song("t")).unwrap_err().to_string(),
+        "Read only mode"
+    );
+    server.fail("bookmark.addArtistBookmark", 1008);
+    assert_eq!(
+        run(client.bookmark_artist("u")).unwrap_err().to_string(),
+        "Call not allowed"
+    );
+}
+
+#[test]
 fn has_seed_matches_token() {
     let seed = |id: &str, music_token: &str| Entry {
         id: id.into(),

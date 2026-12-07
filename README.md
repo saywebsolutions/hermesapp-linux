@@ -158,7 +158,8 @@ Changed:
   Pandora server: start-up (the last station and the saved
   song), signing in and out, ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
-  quitting while one waits), stop or quit after the current song, the
+  quitting while one waits), bookmarking a song or its artist, stop or
+  quit after the current song, the
   station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history, the stations last played and the volume.
@@ -168,8 +169,9 @@ Changed:
   of the scripting interface, and the Always on Top menu item and its X11
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
-  items and the clipboard, and the station editor's Export button and its
-  file dialog have no automated tests.
+  items and the clipboard, the Bookmark Song and Bookmark Artist menu
+  items, and the station editor's Export button and its file dialog have
+  no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -180,7 +182,7 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), and Stop or Quit After This Song. LRCLIB itself has never been called. No traffic has
+  absence on Wayland), Stop or Quit After This Song, and bookmarks. LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -243,7 +245,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Choose which stations Shuffle draws from (#101, #201)
 - [x] Stop or quit after the current song (#338)
 - [x] Sort stations by last played (#238, #329)
-- [ ] Bookmark a song or artist (#344)
+- [x] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
 - [ ] Seeking within a song (#163)
 - [ ] Recognise ads and show them as such rather than dropping them

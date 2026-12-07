@@ -55,6 +55,13 @@ pub enum After {
     Quit,
 }
 
+/// What of a song to bookmark in the user's Pandora account.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Bookmark {
+    Song,
+    Artist,
+}
+
 /// What follows the end of a song.
 #[derive(Debug, PartialEq)]
 enum End {
@@ -599,6 +606,26 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             self.player.clear_queue();
             self.player.next();
         }
+    }
+
+    /// Bookmarks `song` or its artist, and says so.
+    pub fn bookmark(self: &Rc<Self>, song: Song, kind: Bookmark) {
+        self.spawn(|app| async move {
+            let (done, told) = match kind {
+                Bookmark::Song => (
+                    app.pandora.bookmark_song(&song.token).await,
+                    format!("Bookmarked “{}”", song.title),
+                ),
+                Bookmark::Artist => (
+                    app.pandora.bookmark_artist(&song.token).await,
+                    format!("Bookmarked {}", song.artist),
+                ),
+            };
+            match done {
+                Ok(()) => app.toast(told),
+                Err(error) => app.report(&error),
+            }
+        });
     }
 
     /// Records `rating` on the current song and the history songs that `which` picks.
@@ -1469,6 +1496,31 @@ mod tests {
             assert_eq!(f.app.history()[0].rating, 0);
             assert!(f.player().calls.borrow().is_empty());
         });
+    }
+
+    #[test]
+    fn bookmarks_a_song_or_its_artist_and_says_so() {
+        let cases = [
+            (Bookmark::Song, "bookmark.addSongBookmark", "Bookmarked “S”"),
+            (Bookmark::Artist, "bookmark.addArtistBookmark", "Bookmarked A"),
+        ];
+        for (kind, method, toast) in cases {
+            launched("bookmark", "1", true, None, |f| {
+                f.forget();
+                f.app.bookmark(rated("old", "1", 0), kind);
+                f.settle();
+                assert_eq!(f.server.methods(), [method]);
+                assert_eq!(f.server.last().1["trackToken"], "old");
+                assert_eq!(f.toasts(), [toast]);
+
+                f.forget();
+                f.server.fail(method, 1000);
+                f.app.bookmark(rated("old", "1", 0), kind);
+                f.settle();
+                assert_eq!(f.server.methods(), [method]);
+                assert_eq!(f.toasts(), ["Read only mode"]);
+            });
+        }
     }
 
     #[test]
