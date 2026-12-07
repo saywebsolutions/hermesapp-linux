@@ -1,6 +1,6 @@
 //! The main window: sign-in, station list, history and the player.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use crate::app::{App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
 use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, sort_stations};
-use crate::player::Playback;
+use crate::player::{Playback, Seek, seek_target};
 use crate::{controls, dialogs, settings};
 
 fn clock(seconds: Option<f64>) -> String {
@@ -78,6 +78,8 @@ pub struct Window {
     song_artist: gtk::Label,
     song_album: gtk::Label,
     progress: gtk::ProgressBar,
+    /// The progress bar is being dragged: the timer leaves it alone.
+    dragging: Cell<bool>,
     time: gtk::Label,
     like: gtk::ToggleButton,
     dislike: gtk::Button,
@@ -409,6 +411,7 @@ impl Window {
             song_artist,
             song_album,
             progress,
+            dragging: Cell::default(),
             time,
             like,
             dislike,
@@ -474,6 +477,13 @@ impl Window {
             let rows = this.rows.borrow();
             rows.get(row.index() as usize).is_none_or(|station| this.shows(station))
         });
+        // A click seeks at once; a drag shows where it is and seeks when the button is let go.
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(on!(|this, _, x, _| this.drag_to(x, false)));
+        let moved = |gesture: &gtk::GestureDrag, dx: f64| gesture.start_point().map_or(dx, |(x, _)| x + dx);
+        drag.connect_drag_update(on!(|this, gesture, dx, _| this.drag_to(moved(gesture, dx), false)));
+        drag.connect_drag_end(on!(|this, gesture, dx, _| this.drag_to(moved(gesture, dx), true)));
+        self.progress.add_controller(drag);
         self.app.listen(on!(|this, event| this.on_event(event)));
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(500), move || match weak.upgrade() {
@@ -1008,10 +1018,13 @@ impl Window {
 
     fn tick(&self) {
         let player = &self.app.player;
-        if player.song().is_none() || player.loading() || !self.window.is_visible() {
+        if player.song().is_none() || player.loading() || self.dragging.get() || !self.window.is_visible() {
             return;
         }
-        let (position, duration) = (player.position(), player.duration());
+        self.show_time(player.position(), player.duration());
+    }
+
+    fn show_time(&self, position: Option<f64>, duration: Option<f64>) {
         self.time
             .set_label(&format!("{} / {}", clock(position), clock(duration)));
         let fraction = match (position, duration) {
@@ -1019,6 +1032,22 @@ impl Window {
             _ => 0.0,
         };
         self.progress.set_fraction(fraction);
+    }
+
+    /// The pointer is at `x` on the progress bar; `release` when the button is let go.
+    fn drag_to(self: &Rc<Self>, x: f64, release: bool) {
+        let duration = self.app.player.duration();
+        let target = seek_target(x / f64::from(self.progress.width().max(1)), duration);
+        self.dragging.set(!release && target != Seek::Nothing);
+        let shown = match target {
+            Seek::To(position) => Some(position),
+            Seek::Next => duration,
+            Seek::Nothing => return,
+        };
+        self.show_time(shown, duration);
+        if release {
+            self.app.seek(target);
+        }
     }
 }
 

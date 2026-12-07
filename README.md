@@ -151,7 +151,8 @@ Changed:
   stations; what follows the end of a song; what the song notification says; pausing on screen lock;
   when to block suspend while playing and when to release it;
   checking the proxy settings; what the D-Bus scripting methods answer;
-  what a station export file holds) are
+  what a station export file holds; where a click or drag on the progress
+  bar seeks to) are
   tested as functions. The lyrics lookup (the request, and the answers
   found, not found, broken and failed) is tested against a stand-in
   server. The app logic is tested with a stand-in player, keyring and
@@ -162,7 +163,7 @@ Changed:
   quit after the current song, the
   station actions, switching
   station by script, failures and retry (the automatic retry only as far as
-  whether it is pending), the history, the stations last played and the volume.
+  whether it is pending), the history, the stations last played, the volume and seeking.
   Saving and reading the Always on Top setting, and offering it only on
   X11, are tested. GStreamer, the window (the toast's Undo button
   included), the tray, MPRIS, the suspend block itself, the D-Bus wiring
@@ -170,7 +171,8 @@ Changed:
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
   items and the clipboard, the Bookmark Song and Bookmark Artist menu
-  items, and the station editor's Export button and its file dialog have
+  items, the station editor's Export button and its file dialog, and
+  clicking and dragging the progress bar have
   no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
@@ -182,7 +184,7 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), Stop or Quit After This Song, and bookmarks. LRCLIB itself has never been called. No traffic has
+  absence on Wayland), Stop or Quit After This Song, bookmarks, and seeking within a song. LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -247,7 +249,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Sort stations by last played (#238, #329)
 - [x] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
-- [ ] Seeking within a song (#163)
+- [x] Seeking within a song (#163)
 - [ ] Recognise ads and show them as such rather than dropping them
       (#189, #206)
 - [x] Cache album art on disk (#179)

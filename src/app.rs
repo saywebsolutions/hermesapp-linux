@@ -655,6 +655,15 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         self.set_rating(rated, 0);
     }
 
+    /// Does what a click or drag on the progress bar asks; the next song as the Next button does.
+    pub fn seek(self: &Rc<Self>, target: player::Seek) {
+        match target {
+            player::Seek::To(position) => self.player.seek(position),
+            player::Seek::Next => self.player.next(),
+            player::Seek::Nothing => {}
+        }
+    }
+
     pub fn set_volume(&self, volume: f64) {
         self.player.set_volume(volume);
         self.settings.update(|values| values.volume = self.player.volume());
@@ -890,6 +899,7 @@ mod tests {
         Play,
         Pause,
         Next,
+        Seek(f64),
         ClearQueue,
         Stop,
         SetRating(String, i64),
@@ -944,6 +954,9 @@ mod tests {
         }
         fn next(self: &Rc<Self>) {
             self.call(Call::Next);
+        }
+        fn seek(&self, position: f64) {
+            self.call(Call::Seek(position));
         }
         fn clear_queue(&self) {
             self.call(Call::ClearQueue);
@@ -1894,6 +1907,17 @@ mod tests {
             assert!(f.emitted(Event::Volume));
             f.app.set_volume(-1.0);
             assert_eq!(f.app.settings.get().volume, 0.0);
+        });
+    }
+
+    #[test]
+    fn the_bar_seeks_in_the_song_or_goes_to_the_next() {
+        launched("seek", "1", true, None, |f| {
+            f.forget();
+            f.app.seek(player::Seek::To(100.0));
+            f.app.seek(player::Seek::Nothing);
+            f.app.seek(player::Seek::Next);
+            assert_eq!(*f.player().calls.borrow(), [Call::Seek(100.0), Call::Next]);
         });
     }
 
