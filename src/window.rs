@@ -90,6 +90,8 @@ pub struct Window {
     playpause: gtk::Button,
     more: gtk::MenuButton,
     volume: gtk::ScaleButton,
+    /// The main menu's section with the account line and Sign Out.
+    account: gio::Menu,
 }
 
 impl Window {
@@ -325,8 +327,10 @@ impl Window {
             section.append(Some("Always on Top"), Some("win.always-on-top"));
         }
         section.append(Some("Compact Mode"), Some("win.compact-mode"));
-        section.append(Some("Sign Out"), Some("app.sign-out"));
         menu.append_section(None, &section);
+        // The account line and Sign Out; filled in by refresh_account.
+        let account = gio::Menu::new();
+        menu.append_section(None, &account);
         let section = gio::Menu::new();
         section.append(Some("About Hermes"), Some("app.about"));
         section.append(Some("Quit"), Some("app.quit"));
@@ -426,6 +430,7 @@ impl Window {
             playpause,
             more,
             volume,
+            account,
         });
         this.connect();
         this.add_actions();
@@ -760,6 +765,7 @@ impl Window {
     // -- the screen -----------------------------------------------------------------------------
 
     fn refresh_screen(&self) {
+        self.refresh_account();
         match self.app.screen() {
             Screen::Loading => self.root.set_visible_child_name("loading"),
             Screen::Login(error) => self.show_login(error.as_deref()),
@@ -768,6 +774,18 @@ impl Window {
                 self.refresh_content();
             }
         }
+    }
+
+    /// The account line of the main menu while signed in, as text that cannot be clicked (it has no
+    /// action), above Sign Out. It is built again on each screen change, so each sign-in updates it
+    /// and Sign Out removes it.
+    fn refresh_account(&self) {
+        self.account.remove_all();
+        if self.app.pandora.authenticated() {
+            let line = controls::account(&self.app.settings.get().username, self.app.pandora.is_subscriber());
+            self.account.append(Some(&line), None);
+        }
+        self.account.append(Some("Sign Out"), Some("app.sign-out"));
     }
 
     /// The content area: what failed, the player, or a hint when there is nothing to play.
