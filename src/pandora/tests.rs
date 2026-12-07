@@ -608,120 +608,26 @@ fn toggling_a_station_in_shuffle() {
     assert_eq!(toggle_quickmix(&[], "2", true), ["2"]);
 }
 
-/// A playlist of an ad, an item without a track token and a song, in that order.
-fn mixed_playlist(server: &FakeServer) {
+#[test]
+fn playlist_skips_ads() {
+    let (server, client) = loaded();
     server.result(
         "station.getPlaylist",
         json!({ "items": [
-            { "adToken": "ad" },
+            { "adToken": "ad", "trackToken": "advert" },
             { "songName": "no token" },
             { "trackToken": "t", "songName": "S", "artistName": "A", "albumName": "L", "stationId": "1",
               "songRating": 1, "additionalAudioUrl": ["low", "med", "high"] },
         ]}),
     );
-}
-
-/// The body of the one call of `method`.
-fn sent(server: &FakeServer, method: &str) -> Value {
-    let calls = server.calls.borrow();
-    let mut found = calls.iter().filter(|(called, _)| called == method);
-    let (_, body) = found.next().unwrap_or_else(|| panic!("no {method}"));
-    assert!(found.next().is_none(), "{method} more than once");
-    body.clone()
-}
-
-#[test]
-fn playlist_keeps_ads_in_order_with_their_streams() {
-    let (server, client) = loaded();
-    mixed_playlist(&server);
-    server.result(
-        "ad.getAdMetadata",
-        json!({
-            "companyName": "Acme",
-            "imageUrl": "https://example.com/ad.jpg",
-            "audioUrlMap": {
-                "lowQuality": { "bitrate": "32", "audioUrl": "ad-low" },
-                "highQuality": { "bitrate": "128", "audioUrl": "ad-high" },
-            },
-            "adTrackingTokens": ["x", "y"],
-        }),
-    );
     let songs = run(client.fetch_playlist("1")).unwrap();
-    assert_eq!(songs.len(), 2);
-    let (ad, song) = (&songs[0], &songs[1]);
-    assert!(ad.is_ad());
+    assert_eq!(songs.len(), 1);
     assert_eq!(
-        (
-            ad.token.as_str(),
-            ad.title.as_str(),
-            ad.artist.as_str(),
-            ad.art.as_str()
-        ),
-        ("ad", AD_TITLE, "Acme", "https://example.com/ad.jpg")
+        (songs[0].title.as_str(), songs[0].album.as_str(), songs[0].rating),
+        ("S", "L", 1)
     );
-    assert_eq!((ad.url("low"), ad.url("high")), ("ad-low", "ad-high"));
-    assert_eq!(ad.ad.as_ref().unwrap().tracking, ["x", "y"]);
-    assert!(!song.is_ad());
-    assert_eq!((song.title.as_str(), song.album.as_str(), song.rating), ("S", "L", 1));
-
-    assert!(
-        server
-            .methods()
-            .ends_with(&["station.getPlaylist".into(), "ad.getAdMetadata".into()])
-    );
-    let asked = sent(&server, "ad.getAdMetadata");
-    assert_eq!(
-        (
-            &asked["adToken"],
-            &asked["supportAudioAds"],
-            &asked["returnAdTrackingTokens"]
-        ),
-        (&json!("ad"), &json!(true), &json!(true))
-    );
-    let asked = sent(&server, "station.getPlaylist");
-    assert_eq!(asked["stationToken"], "1");
-    assert_eq!(asked["additionalAudioUrl"], AUDIO_FORMATS);
-}
-
-#[test]
-fn an_ad_without_a_stream_is_left_out_and_the_songs_play() {
-    for failed in [true, false] {
-        let (server, client) = loaded();
-        mixed_playlist(&server);
-        if failed {
-            server.fail("ad.getAdMetadata", 0);
-        } else {
-            server.result("ad.getAdMetadata", json!({ "companyName": "Acme", "audioUrlMap": {} }));
-        }
-        let songs = run(client.fetch_playlist("1")).unwrap();
-        let tokens: Vec<_> = songs.iter().map(|song| song.token.as_str()).collect();
-        assert_eq!(tokens, ["t"], "{failed}");
-    }
-}
-
-#[test]
-fn an_ad_shows_as_one_and_is_never_saved_as_such() {
-    let ad = Song::ad("a", &json!({ "audioUrlMap": { "lowQuality": { "audioUrl": "l" } } }));
-    assert_eq!(
-        (ad.title.as_str(), ad.artist.as_str(), ad.art.as_str()),
-        (AD_TITLE, "", "")
-    );
-    assert_eq!(ad.ad, Some(Ad::default()));
-    let saved: Song = serde_json::from_value(serde_json::to_value(&ad).unwrap()).unwrap();
-    assert!(!saved.is_ad());
-}
-
-#[test]
-fn a_started_ad_is_registered() {
-    let (server, client) = loaded();
-    run(client.register_ad("s1", &["x".to_string(), "y".to_string()])).unwrap();
-    let (method, body) = server.last();
-    assert_eq!(
-        (method.as_str(), &body["stationId"], &body["adTrackingTokens"]),
-        ("ad.registerAd", &json!("s1"), &json!(["x", "y"]))
-    );
-    server.fail("ad.registerAd", 0);
-    assert!(run(client.register_ad("s1", &[])).is_err());
+    assert_eq!(server.last().1["stationToken"], "1");
+    assert_eq!(server.last().1["additionalAudioUrl"], AUDIO_FORMATS);
 }
 
 #[test]

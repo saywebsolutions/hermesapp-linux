@@ -243,20 +243,7 @@ pub struct Song {
     pub high_url: String,
     /// Unix time; 0 if never played.
     pub play_date: f64,
-    /// Set when this is an ad; never saved, so the files hold songs only.
-    #[serde(skip)]
-    pub ad: Option<Ad>,
 }
-
-/// What an ad has that a song does not.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Ad {
-    /// What `ad.registerAd` sends back once the ad plays.
-    pub tracking: Vec<String>,
-}
-
-/// What an ad shows in place of a song title.
-pub const AD_TITLE: &str = "Advertisement";
 
 impl Song {
     pub fn from_api(s: &Value) -> Song {
@@ -301,27 +288,7 @@ impl Song {
             med_url: med,
             high_url: high,
             play_date: 0.0,
-            ad: None,
         }
-    }
-
-    /// The ad with `token`, from what `ad.getAdMetadata` answers: its streams, the advertiser in
-    /// place of the artist, its picture and its tracking tokens.
-    pub fn ad(token: &str, metadata: &Value) -> Song {
-        Song {
-            token: token.to_string(),
-            title: AD_TITLE.to_string(),
-            artist: text(metadata, "companyName"),
-            art: text(metadata, "imageUrl"),
-            ad: Some(Ad {
-                tracking: list(&metadata["adTrackingTokens"]).iter().filter_map(scalar).collect(),
-            }),
-            ..Song::from_api(metadata)
-        }
-    }
-
-    pub fn is_ad(&self) -> bool {
-        self.ad.is_some()
     }
 
     /// Stream URL for "high", "medium" or "low", falling back to any quality that exists.
@@ -752,37 +719,17 @@ impl<T: Transport> Pandora<T> {
         Ok(())
     }
 
-    /// Fetch the next few songs of a station, in order. An item with an `adToken` is an ad, whose
-    /// streams are asked for at once; an ad without them is left out, so the songs still play.
+    /// Fetch the next few songs of a station (ads are skipped).
     pub async fn fetch_playlist(&self, station_token: &str) -> Result<Vec<Song>> {
         let params = json!({ "stationToken": station_token, "additionalAudioUrl": AUDIO_FORMATS });
         let result = self.call("station.getPlaylist", params).await?;
-        let mut songs = Vec::new();
-        for item in list(&result["items"]) {
-            let song = match item["adToken"].as_str() {
-                Some(token) => match self.ad_metadata(token).await {
-                    Ok(ad) if !ad.url("medium").is_empty() => ad,
-                    _ => continue, // an ad that cannot play is left out; the songs still play
-                },
-                None => Song::from_api(item),
-            };
-            if !song.token.is_empty() {
-                songs.push(song);
-            }
-        }
-        Ok(songs)
-    }
-
-    async fn ad_metadata(&self, token: &str) -> Result<Song> {
-        let params = json!({ "adToken": token, "supportAudioAds": true, "returnAdTrackingTokens": true });
-        let metadata = self.call("ad.getAdMetadata", params).await?;
-        Ok(Song::ad(token, &metadata))
-    }
-
-    /// Tells Pandora that an ad on the station with `station_id` has started playing.
-    pub async fn register_ad(&self, station_id: &str, tracking: &[String]) -> Result<()> {
-        let params = json!({ "stationId": station_id, "adTrackingTokens": tracking });
-        self.call("ad.registerAd", params).await.map(drop)
+        let songs = list(&result["items"])
+            .iter()
+            .filter(|item| item.get("adToken").is_none());
+        Ok(songs
+            .map(Song::from_api)
+            .filter(|song| !song.token.is_empty())
+            .collect())
     }
 
     pub async fn fetch_genre_stations(&self) -> Result<Vec<Genre>> {

@@ -162,7 +162,6 @@ impl Mpris {
     fn player_properties(&self) -> Properties {
         let player = &self.app.player;
         let has_station = player.station().is_some();
-        let ad = player.song().is_some_and(|song| song.is_ad());
         let status = match (player.song().is_some(), player.playing()) {
             (false, false) => "Stopped",
             (_, true) => "Playing",
@@ -175,7 +174,7 @@ impl Mpris {
             ("MaximumRate", 1.0.to_variant()),
             ("Metadata", self.metadata().to_variant()),
             ("Volume", player.volume().to_variant()),
-            ("CanGoNext", (has_station && !ad).to_variant()),
+            ("CanGoNext", has_station.to_variant()),
             ("CanGoPrevious", false.to_variant()),
             ("CanPlay", has_station.to_variant()),
             ("CanPause", has_station.to_variant()),
@@ -241,7 +240,7 @@ impl Mpris {
         match method {
             "Raise" => self.application.activate(),
             "Quit" => self.application.quit(),
-            "Next" => self.app.next(),
+            "Next" => player.next(),
             "Play" => player.play(),
             "PlayPause" => player.toggle(),
             // A radio stream has no "stopped" position.

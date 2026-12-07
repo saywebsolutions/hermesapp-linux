@@ -110,16 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn an_ad_is_called_one() {
-        let ad = Song::ad("a", &serde_json::json!({ "companyName": "Acme" }));
-        let answer = song_reply(Some(&ad), None);
-        assert_eq!(
-            (answer["title"].as_str(), answer["artist"].as_str()),
-            ("Advertisement", "Acme")
-        );
-    }
-
-    #[test]
     fn no_song_is_an_empty_answer() {
         assert!(song_reply(None, Some(&station("1", "Radio", 0))).is_empty());
     }
