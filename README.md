@@ -172,7 +172,7 @@ Changed:
   quitting while one waits), bookmarking a song or its artist, stop or
   quit after the current song, skipping songs heard recently, Play Again
   (what the player is told for the current, previous and run-out song), the
-  station actions, switching
+  station actions (choosing which stations Shuffle draws from included), switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history, the stations last played, the volume and seeking.
   Saving and reading the Always on Top setting, and offering it only on
@@ -186,8 +186,8 @@ Changed:
   items and the clipboard, the Bookmark Song and Bookmark Artist menu
   items, the Play Again menu items and the replay in GStreamer itself
   (starting a song again, then going on with the queue), the station
-  editor's Export button and its file dialog, and clicking and dragging
-  the progress bar have
+  editor's Export button and its file dialog, clicking and dragging
+  the progress bar, and the Shuffle check boxes in the station list have
   no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
@@ -199,7 +199,9 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, the Skip Songs Heard Recently switch in Preferences, and seeking within a song. LRCLIB itself has never been called. No traffic has
+  absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, the Skip Songs Heard Recently switch in Preferences, seeking within a song, and choosing the stations
+  Shuffle draws from (user.setQuickMix has not been sent to the real
+  Pandora). LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -259,7 +261,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 - [x] Replay the current or previous song (#295, #318, PR 325)
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
-- [ ] Choose which stations Shuffle draws from (#101, #201)
+- [x] Choose which stations Shuffle draws from (#101, #201)
 - [x] Stop or quit after the current song (#338)
 - [x] Sort stations by last played (#238, #329)
 - [x] Bookmark a song or artist (#344)

@@ -429,7 +429,8 @@ fn loaded() -> (Rc<FakeServer>, Client) {
         "user.getStationList",
         json!({ "stations": [
             { "stationToken": "1", "stationId": "1", "stationName": "Beta", "dateCreated": { "time": 300 }, "allowRename": true },
-            { "stationToken": "2", "stationId": "2", "stationName": "QuickMix", "dateCreated": { "time": 100 }, "isQuickMix": true },
+            { "stationToken": "2", "stationId": "2", "stationName": "QuickMix", "dateCreated": { "time": 100 }, "isQuickMix": true,
+              "quickMixStationIds": ["1", 3] },
             { "stationToken": "3", "stationId": "3", "stationName": "alpha", "dateCreated": { "time": 200 }, "isShared": true },
             { "stationName": "no token" },
         ]}),
@@ -466,6 +467,7 @@ fn sorting_by_last_played() {
         shared: false,
         allow_rename: true,
         is_quickmix: id == "q",
+        quickmix_ids: Vec::new(),
     };
     let stations = [
         station("1", "Old", 4),
@@ -534,6 +536,51 @@ fn a_failed_change_leaves_the_stations_as_they_were() {
     server.fail("station.deleteStation", 1000);
     run(client.remove_station("1")).unwrap_err();
     assert_eq!(client.station_for_id("1").unwrap().name, "Beta");
+}
+
+#[test]
+fn shuffle_reads_the_stations_it_draws_from() {
+    let (_server, client) = loaded();
+    assert_eq!(client.station_for_id("2").unwrap().quickmix_ids, ["1", "3"]); // 3 sent as a number
+    assert!(client.station_for_id("1").unwrap().quickmix_ids.is_empty()); // no list
+    assert_eq!(quickmix_choice(&client.stations()), ["1", "3"]);
+}
+
+#[test]
+fn without_shuffle_nothing_is_chosen() {
+    let (_server, client) = loaded();
+    let others: Vec<Station> = client.stations().into_iter().filter(|s| !s.is_quickmix).collect();
+    assert!(quickmix_choice(&others).is_empty());
+}
+
+#[test]
+fn a_changed_shuffle_choice_is_sent_and_kept() {
+    let (server, client) = loaded();
+    run(client.set_quickmix(&["3".to_string()])).unwrap();
+    let (method, sent) = server.last();
+    assert_eq!(method, "user.setQuickMix");
+    assert_eq!(sent["quickMixStationIds"], json!(["3"]));
+    assert_eq!(quickmix_choice(&client.stations()), ["3"]);
+    assert!(client.station_for_id("1").unwrap().quickmix_ids.is_empty());
+}
+
+#[test]
+fn a_refused_shuffle_choice_changes_nothing() {
+    let (server, client) = loaded();
+    server.fail("user.setQuickMix", 1006);
+    let error = run(client.set_quickmix(&["3".to_string()])).unwrap_err();
+    assert_eq!(error.code, Some(1006));
+    assert_eq!(quickmix_choice(&client.stations()), ["1", "3"]);
+}
+
+#[test]
+fn toggling_a_station_in_shuffle() {
+    let chosen = ["1".to_string(), "3".to_string()];
+    assert_eq!(toggle_quickmix(&chosen, "2", true), ["1", "3", "2"]);
+    assert_eq!(toggle_quickmix(&chosen, "1", false), ["3"]);
+    assert_eq!(toggle_quickmix(&chosen, "1", true), ["1", "3"]); // already there: no twin
+    assert_eq!(toggle_quickmix(&chosen, "2", false), ["1", "3"]); // not there
+    assert_eq!(toggle_quickmix(&[], "2", true), ["2"]);
 }
 
 #[test]

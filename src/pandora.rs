@@ -312,6 +312,8 @@ pub struct Station {
     pub shared: bool,
     pub allow_rename: bool,
     pub is_quickmix: bool,
+    /// The station ids Shuffle draws from; filled only for the Shuffle entry.
+    pub quickmix_ids: Vec<String>,
 }
 
 impl Station {
@@ -333,6 +335,7 @@ impl Station {
             shared: s["isShared"].as_bool().unwrap_or(false),
             allow_rename: s["allowRename"].as_bool().unwrap_or(false),
             is_quickmix,
+            quickmix_ids: list(&s["quickMixStationIds"]).iter().filter_map(scalar).collect(),
         })
     }
 }
@@ -374,6 +377,24 @@ pub fn sort_stations(stations: &[Station], order: &str, played: &HashMap<String,
     }
     sorted.append(&mut rest);
     sorted
+}
+
+/// The station ids Shuffle draws from; none when there is no Shuffle station.
+pub fn quickmix_choice(stations: &[Station]) -> Vec<String> {
+    stations
+        .iter()
+        .find(|station| station.is_quickmix)
+        .map(|station| station.quickmix_ids.clone())
+        .unwrap_or_default()
+}
+
+/// `chosen` with `station_id` turned on (added at the end if missing) or off (removed).
+pub fn toggle_quickmix(chosen: &[String], station_id: &str, on: bool) -> Vec<String> {
+    let mut ids: Vec<String> = chosen.iter().filter(|id| on || *id != station_id).cloned().collect();
+    if on && !ids.iter().any(|id| id == station_id) {
+        ids.push(station_id.to_string());
+    }
+    ids
 }
 
 /// Sorted copy of seeds or ratings, by title or by date added.
@@ -679,6 +700,21 @@ impl<T: Transport> Pandora<T> {
             .filter(|station| station.token == station_token)
         {
             station.name = name.to_string();
+        }
+        Ok(())
+    }
+
+    /// Makes Shuffle draw from `station_ids`, the whole choice.
+    pub async fn set_quickmix(&self, station_ids: &[String]) -> Result<()> {
+        self.call("user.setQuickMix", json!({ "quickMixStationIds": station_ids }))
+            .await?;
+        for station in self
+            .stations
+            .borrow_mut()
+            .iter_mut()
+            .filter(|station| station.is_quickmix)
+        {
+            station.quickmix_ids = station_ids.to_vec();
         }
         Ok(())
     }

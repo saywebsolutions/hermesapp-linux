@@ -14,7 +14,7 @@ use crate::keyring::Keyring;
 use crate::net::Http;
 use crate::pandora::{
     Entry, Error, Genre, INVALID_AUTH_TOKEN, INVALID_SYNC_TIME, LOGIN_ERRORS, PLAYLIST_EXCEEDED, Pandora, Song,
-    Station, Transport, system_clock,
+    Station, Transport, quickmix_choice, system_clock, toggle_quickmix,
 };
 use crate::player::{self, Playback, Player};
 use crate::scripting;
@@ -557,6 +557,18 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         });
     }
 
+    /// Turns `station` on or off in Shuffle. The list is shown again either way, so that after a
+    /// refusal it shows the choice Pandora kept.
+    pub fn shuffle_station(self: &Rc<Self>, station: Station, on: bool) {
+        let chosen = toggle_quickmix(&quickmix_choice(&self.pandora.stations()), &station.station_id, on);
+        self.spawn(|app| async move {
+            if let Err(error) = app.pandora.set_quickmix(&chosen).await {
+                app.report(&error);
+            }
+            app.emit(Event::Stations);
+        });
+    }
+
     pub fn delete_station(self: &Rc<Self>, station: Station) {
         self.spawn(|app| async move {
             match app.pandora.remove_station(&station.token).await {
@@ -865,6 +877,7 @@ mod tests {
             shared: false,
             allow_rename: false,
             is_quickmix: false,
+            quickmix_ids: Vec::new(),
         }
     }
 
@@ -1917,6 +1930,63 @@ mod tests {
                 (method.as_str(), &sent["stationToken"], &sent["stationName"]),
                 ("station.renameStation", &json!("2"), &json!("Gamma"))
             );
+            assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    /// Gives the stations a Shuffle that draws from station 1, and fetches them again.
+    fn with_shuffle(f: &Fixture) {
+        f.server.result(
+            "user.getStationList",
+            json!({ "stations": [
+                { "stationToken": "q", "stationId": "q", "isQuickMix": true, "quickMixStationIds": ["1"] },
+                { "stationToken": "1", "stationId": "1", "stationName": "Beta" },
+                { "stationToken": "2", "stationId": "2", "stationName": "Alpha" },
+            ] }),
+        );
+        let pandora = f.app.pandora.clone();
+        f.context
+            .block_on(async move { pandora.fetch_stations().await.unwrap() });
+        f.forget();
+    }
+
+    fn shuffle_choice(f: &Fixture) -> Vec<String> {
+        quickmix_choice(&f.app.pandora.stations())
+    }
+
+    #[test]
+    fn shuffle_sends_the_whole_choice() {
+        launched("shuffle", "1", true, None, |f| {
+            with_shuffle(f);
+            f.app.shuffle_station(station("2"), true);
+            f.settle();
+            let (method, sent) = f.server.last();
+            assert_eq!(
+                (method.as_str(), &sent["quickMixStationIds"]),
+                ("user.setQuickMix", &json!(["1", "2"]))
+            );
+            assert_eq!(shuffle_choice(f), ["1", "2"]);
+            assert!(f.emitted(Event::Stations));
+
+            f.forget();
+            f.app.shuffle_station(station("1"), false);
+            f.settle();
+            assert_eq!(f.server.last().1["quickMixStationIds"], json!(["2"]));
+            assert_eq!(shuffle_choice(f), ["2"]);
+            assert!(f.emitted(Event::Stations));
+        });
+    }
+
+    #[test]
+    fn a_refused_shuffle_choice_is_reported_and_shown_as_it_was() {
+        launched("shuffle-refused", "1", true, None, |f| {
+            with_shuffle(f);
+            f.server.fail("user.setQuickMix", 1006);
+            f.app.shuffle_station(station("1"), false);
+            f.settle();
+            assert_eq!(f.server.methods(), ["user.setQuickMix"]);
+            assert_eq!(f.toasts(), ["Station does not exist"]);
+            assert_eq!(shuffle_choice(f), ["1"]);
             assert!(f.emitted(Event::Stations));
         });
     }

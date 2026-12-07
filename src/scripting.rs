@@ -72,6 +72,7 @@ mod tests {
             shared: false,
             allow_rename: false,
             is_quickmix: false,
+            quickmix_ids: Vec::new(),
         }
     }
 
