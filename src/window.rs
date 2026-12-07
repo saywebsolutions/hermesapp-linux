@@ -64,6 +64,10 @@ pub struct Window {
     rows: RefCell<Vec<Station>>,
     history: gtk::ListBox,
     split: adw::OverlaySplitView,
+    /// The button that shows and hides the sidebar.
+    toggle: gtk::ToggleButton,
+    /// The window's size before compact mode, to go back to.
+    size_before_compact: Cell<Option<(i32, i32)>>,
     // Content.
     title: adw::WindowTitle,
     content: gtk::Stack,
@@ -200,8 +204,8 @@ impl Window {
         let art_stack = gtk::Stack::builder()
             .overflow(gtk::Overflow::Hidden)
             .halign(gtk::Align::Center)
-            .width_request(256)
-            .height_request(256)
+            .width_request(controls::layout(false).art_size)
+            .height_request(controls::layout(false).art_size)
             .css_classes(["card"])
             .build();
         art_stack.add_named(&placeholder, Some("none"));
@@ -320,6 +324,7 @@ impl Window {
         if on_x11 {
             section.append(Some("Always on Top"), Some("win.always-on-top"));
         }
+        section.append(Some("Compact Mode"), Some("win.compact-mode"));
         section.append(Some("Sign Out"), Some("app.sign-out"));
         menu.append_section(None, &section);
         let section = gio::Menu::new();
@@ -376,8 +381,8 @@ impl Window {
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title("Hermes")
-            .default_width(880)
-            .default_height(660)
+            .default_width(controls::FULL_SIZE.0)
+            .default_height(controls::FULL_SIZE.1)
             .content(&toasts)
             .build();
         let narrow =
@@ -401,6 +406,8 @@ impl Window {
             rows: RefCell::default(),
             history,
             split,
+            toggle,
+            size_before_compact: Cell::default(),
             title,
             content,
             status,
@@ -425,6 +432,7 @@ impl Window {
         if on_x11 {
             this.add_always_on_top();
         }
+        this.add_compact_mode(application);
         this.refresh_stations();
         this.refresh_history();
         this.refresh_song();
@@ -630,6 +638,50 @@ impl Window {
                 action.state().and_then(|state| state.get()).unwrap_or(false),
             );
         });
+    }
+
+    /// The "Compact Mode" check item and its shortcut: saved at once, and the window opens in the
+    /// saved mode.
+    fn add_compact_mode(self: &Rc<Self>, application: &adw::Application) {
+        let saved = self.app.settings.get().compact;
+        let action = gio::SimpleAction::new_stateful("compact-mode", None, &saved.to_variant());
+        let weak = Rc::downgrade(self);
+        action.connect_change_state(move |action, state| {
+            let (Some(this), Some(on)) = (weak.upgrade(), state.and_then(bool::from_variant)) else {
+                return;
+            };
+            action.set_state(&on.to_variant());
+            this.app.settings.update(|values| values.compact = on);
+            this.apply_compact(on);
+        });
+        self.window.add_action(&action);
+        application.set_accels_for_action("win.compact-mode", &["<Primary>k"]);
+        self.apply_compact(saved);
+    }
+
+    /// Shows the full window, or only the player in a small one.
+    fn apply_compact(&self, on: bool) {
+        let layout = controls::layout(on);
+        self.toggle.set_visible(layout.sidebar);
+        self.split.set_show_sidebar(layout.sidebar);
+        self.split.set_enable_show_gesture(layout.sidebar);
+        for widget in [
+            self.song_album.upcast_ref::<gtk::Widget>(),
+            self.progress.upcast_ref(),
+            self.time.upcast_ref(),
+        ] {
+            widget.set_visible(layout.details);
+        }
+        self.art_stack.set_size_request(layout.art_size, layout.art_size);
+        let before = if on {
+            self.size_before_compact.set(Some(self.window.default_size()));
+            None
+        } else {
+            self.size_before_compact.take()
+        };
+        let (width, height) = controls::window_size(on, before);
+        self.window.unmaximize();
+        self.window.set_default_size(width, height);
     }
 
     fn on_event(self: &Rc<Self>, event: &Event) {

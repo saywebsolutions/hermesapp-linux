@@ -84,6 +84,8 @@ libadwaita 1.7; older versions are untested.
   and lyrics, and optionally the audio; without one the system proxy
   applies
 - Always on top, in the main menu (X11 only; Wayland does not allow it)
+- Compact mode, in the main menu or Ctrl+K: a small window with only the
+  album art, the song, the ratings and the play controls
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -109,7 +111,7 @@ Actions: `playpause`, `play`, `pause`, `next`, `like`, `dislike`, `tired`,
 Shortcuts: Ctrl+Space play/pause, Ctrl+Right next, Ctrl+L like, Ctrl+D
 dislike, Ctrl+T tired, Ctrl+Up volume up, Ctrl+Down volume down, Ctrl+M
 mute, Ctrl+Page Down next station, Ctrl+Page Up previous station, Ctrl+N
-new station, Ctrl+, preferences, Ctrl+Q quit.
+new station, Ctrl+, preferences, Ctrl+K compact mode, Ctrl+Q quit.
 
 Scripts can also read the song and the stations, and switch station, over
 D-Bus: the interface `org.hermesapp.Hermes` at `/org/hermesapp/Hermes`, on
@@ -174,10 +176,12 @@ Changed:
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history, the stations last played, the volume and seeking.
   Saving and reading the Always on Top setting, and offering it only on
-  X11, are tested. GStreamer, the window (the toast's Undo button
+  X11, are tested. Saving and reading the Compact Mode setting, and what
+  compact mode shows and at what size, are tested. GStreamer, the window (the toast's Undo button
   included), the tray, MPRIS, the suspend block itself, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
-  effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
+  effect (_NET_WM_STATE_ABOVE), the Compact Mode menu item, its Ctrl+K
+  shortcut and the window's layout and size in compact mode, and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
   items and the clipboard, the Bookmark Song and Bookmark Artist menu
   items, the Play Again menu items and the replay in GStreamer itself
@@ -267,7 +271,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Skip songs heard within the last few plays (#356)
 - [x] Make "tired of this song" harder to trigger by accident: undo
       toast or no default shortcut (#352)
-- [ ] Compact window mode (#323)
+- [x] Compact window mode (#323)
 - [ ] Quick switch between several accounts (#313)
 - [x] Copy a link to the song (#46)
 - [ ] Find the song on other services (#217, PR 248)
