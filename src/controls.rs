@@ -120,6 +120,7 @@ mod tests {
                 shared: false,
                 allow_rename: true,
                 is_quickmix: false,
+                quickmix_ids: Vec::new(),
             })
             .collect()
     }

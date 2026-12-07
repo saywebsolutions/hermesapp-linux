@@ -10,7 +10,7 @@ use gtk::{gdk, gio, glib, pango};
 use crate::app::{App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
 use crate::lyrics::Fetch;
 use crate::net::Http;
-use crate::pandora::{Song, Station, sort_stations};
+use crate::pandora::{Song, Station, quickmix_choice, sort_stations};
 use crate::player::Playback;
 use crate::{controls, dialogs, settings};
 
@@ -730,11 +730,10 @@ impl Window {
 
     fn refresh_stations(&self) {
         self.stations.remove_all();
-        let sorted = sort_stations(
-            &self.app.pandora.stations(),
-            &self.app.settings.get().sort,
-            &self.app.last_played(),
-        );
+        let stations = self.app.pandora.stations();
+        let has_shuffle = stations.iter().any(|station| station.is_quickmix);
+        let chosen = quickmix_choice(&stations);
+        let sorted = sort_stations(&stations, &self.app.settings.get().sort, &self.app.last_played());
         for station in &sorted {
             let row = gtk::Box::builder().spacing(6).build();
             let name = label(&[]);
@@ -750,6 +749,16 @@ impl Window {
                         .tooltip_text("Shared station")
                         .build(),
                 );
+            }
+            if has_shuffle && !station.is_quickmix {
+                let include = gtk::CheckButton::builder()
+                    .active(chosen.contains(&station.station_id))
+                    .tooltip_text("Include in Shuffle")
+                    .valign(gtk::Align::Center)
+                    .build();
+                let (app, station) = (self.app.clone(), station.clone());
+                include.connect_toggled(move |button| app.shuffle_station(station.clone(), button.is_active()));
+                row.append(&include);
             }
             if !station.is_quickmix {
                 let menu = gio::Menu::new();

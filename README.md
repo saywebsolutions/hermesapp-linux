@@ -160,7 +160,7 @@ Changed:
   to Pandora and when: no undo, undo, a second tired while the first waits,
   quitting while one waits), bookmarking a song or its artist, stop or
   quit after the current song, the
-  station actions, switching
+  station actions (choosing which stations Shuffle draws from included), switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history, the stations last played and the volume.
   Saving and reading the Always on Top setting, and offering it only on
@@ -170,8 +170,8 @@ Changed:
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
   items and the clipboard, the Bookmark Song and Bookmark Artist menu
-  items, and the station editor's Export button and its file dialog have
-  no automated tests.
+  items, the station editor's Export button and its file dialog, and the
+  Shuffle check boxes in the station list have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -182,7 +182,9 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), Stop or Quit After This Song, and bookmarks. LRCLIB itself has never been called. No traffic has
+  absence on Wayland), Stop or Quit After This Song, bookmarks, and
+  choosing the stations Shuffle draws from (user.setQuickMix has not been
+  sent to the real Pandora). LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -242,7 +244,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 - [ ] Replay the current or previous song (#295, #318, PR 325)
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
-- [ ] Choose which stations Shuffle draws from (#101, #201)
+- [x] Choose which stations Shuffle draws from (#101, #201)
 - [x] Stop or quit after the current song (#338)
 - [x] Sort stations by last played (#238, #329)
 - [x] Bookmark a song or artist (#344)
