@@ -57,6 +57,8 @@ pub struct Window {
     password: adw::PasswordEntryRow,
     login_error: gtk::Label,
     sign_in_button: gtk::Button,
+    /// The Accounts menu, in the main menu and on the sign-in page.
+    accounts: gio::Menu,
     // Sidebar.
     filter: gtk::SearchEntry,
     stations: gtk::ListBox,
@@ -128,7 +130,16 @@ impl Window {
         let login = adw::ToolbarView::builder()
             .content(&adw::Clamp::builder().child(&form).maximum_size(380).build())
             .build();
-        login.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+        let accounts = gio::Menu::new();
+        let login_bar = adw::HeaderBar::builder().show_title(false).build();
+        login_bar.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("system-users-symbolic")
+                .menu_model(&accounts)
+                .tooltip_text("Accounts")
+                .build(),
+        );
+        login.add_top_bar(&login_bar);
 
         // -- sidebar: stations and history ------------------------------------------------------
         let filter = gtk::SearchEntry::builder()
@@ -327,6 +338,7 @@ impl Window {
             section.append(Some("Always on Top"), Some("win.always-on-top"));
         }
         section.append(Some("Compact Mode"), Some("win.compact-mode"));
+        section.append_submenu(Some("Accounts"), &accounts);
         menu.append_section(None, &section);
         // The account line and Sign Out; filled in by refresh_account.
         let account = gio::Menu::new();
@@ -405,6 +417,7 @@ impl Window {
             password,
             login_error,
             sign_in_button,
+            accounts,
             filter,
             stations,
             rows: RefCell::default(),
@@ -438,6 +451,8 @@ impl Window {
             this.add_always_on_top();
         }
         this.add_compact_mode(application);
+        this.add_accounts();
+        this.refresh_accounts();
         this.refresh_stations();
         this.refresh_history();
         this.refresh_song();
@@ -622,6 +637,62 @@ impl Window {
         }
     }
 
+    /// The Accounts menu's actions: switch to an account (the one in use has the radio mark), add
+    /// one, forget one.
+    fn add_accounts(self: &Rc<Self>) {
+        let text = Some(glib::VariantTy::STRING);
+        let in_use = self.app.settings.get().account.to_variant();
+        let switch = gio::SimpleAction::new_stateful("account", text, &in_use);
+        let forget = gio::SimpleAction::new("account-forget", text);
+        let add = gio::SimpleAction::new("account-add", None);
+        let weak = Rc::downgrade(self);
+        switch.connect_activate(move |_, name| {
+            if let (Some(this), Some(name)) = (weak.upgrade(), name.and_then(|name| name.str())) {
+                this.username.set_text(name); // for the form, if its password is missing
+                this.app.switch_account(name);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        forget.connect_activate(move |_, name| {
+            if let (Some(this), Some(name)) = (weak.upgrade(), name.and_then(|name| name.str())) {
+                if this.username.text() == name {
+                    this.username.set_text("");
+                }
+                this.app.forget_account(name);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add.connect_activate(move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                this.username.set_text("");
+                this.app.add_account();
+            }
+        });
+        for action in [switch, forget, add] {
+            self.window.add_action(&action);
+        }
+    }
+
+    /// Fills the Accounts menu from the saved accounts, and marks the one in use.
+    fn refresh_accounts(&self) {
+        let values = self.app.settings.get();
+        let (switch, add, forget) = (gio::Menu::new(), gio::Menu::new(), gio::Menu::new());
+        for account in &values.accounts {
+            let name = account.username.to_variant();
+            let label = account.username.replace('_', "__"); // not a mnemonic
+            switch.append_item(&menu_item(&label, "win.account", &name));
+            forget.append_item(&menu_item(&format!("Forget {label}"), "win.account-forget", &name));
+        }
+        add.append(Some("Add Account…"), Some("win.account-add"));
+        self.accounts.remove_all();
+        for section in [switch, add, forget] {
+            self.accounts.append_section(None, &section);
+        }
+        if let Some(action) = self.window.lookup_action("account").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&values.account.to_variant());
+        }
+    }
+
     /// The "Always on Top" check item: saved at once, and applied each time the window is shown,
     /// since the window manager forgets it when the window is hidden.
     fn add_always_on_top(self: &Rc<Self>) {
@@ -693,6 +764,7 @@ impl Window {
         match event {
             Event::Screen => self.refresh_screen(),
             Event::Stations => self.refresh_stations(),
+            Event::Accounts => self.refresh_accounts(),
             Event::Song => self.refresh_song(),
             Event::State => self.refresh_state(),
             Event::Ratings => self.refresh_ratings(),
@@ -748,7 +820,7 @@ impl Window {
 
     fn show_login(&self, error: Option<&str>) {
         if self.username.text().is_empty() {
-            self.username.set_text(&self.app.settings.get().username); // else keep what the user typed
+            self.username.set_text(&self.app.settings.get().account); // else keep what the user typed
         }
         self.password.set_text("");
         self.login_error.set_label(error.unwrap_or_default());
@@ -782,7 +854,7 @@ impl Window {
     fn refresh_account(&self) {
         self.account.remove_all();
         if self.app.pandora.authenticated() {
-            let line = controls::account(&self.app.settings.get().username, self.app.pandora.is_subscriber());
+            let line = controls::account(&self.app.settings.get().account, self.app.pandora.is_subscriber());
             self.account.append(Some(&line), None);
         }
         self.account.append(Some("Sign Out"), Some("app.sign-out"));

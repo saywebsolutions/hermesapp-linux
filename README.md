@@ -50,6 +50,11 @@ libadwaita 1.7; older versions are untested.
 ## What it does
 
 - Sign in; the password is kept in the desktop keyring (Secret Service)
+- Several accounts: the Accounts menu (in the main menu and on the sign-in
+  page) lists every account that has signed in. Picking one signs in as it
+  and plays its own last station; Add Account… shows the sign-in form;
+  Forget removes an account and its password from the keyring. Sign Out
+  forgets the account in use
 - Stations: list, filter, sort (by name, date created or last played),
   play, create (search or genre), rename, delete
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
@@ -173,7 +178,10 @@ Changed:
   found, not found, broken and failed) is tested against a stand-in
   server. The app logic is tested with a stand-in player, keyring and
   Pandora server: start-up (the last station and the saved
-  song), signing in and out, ratings, tired and its undo (what is sent
+  song), signing in and out, the accounts (adding, switching to one with
+  and without a last station, a missing or refused password, forgetting
+  one, forgetting the one in use, and that no password is written to a
+  file), ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
   quitting while one waits), bookmarking a song or its artist, stop or
   quit after the current song, ads (what is sent to Pandora, that nothing
@@ -196,6 +204,7 @@ Changed:
   (starting a song again, then going on with the queue), the station
   editor's Export button and its file dialog, clicking and dragging
   the progress bar, the Shuffle check boxes in the station list, the
+  Accounts menu (its items, radio mark and the sign-in page's button), the
   account line in the main menu (shown while signed in, gone after Sign
   Out), and how an ad shows in the window, the tray, notifications and
   MPRIS (its controls switched off) have no automated tests.
@@ -208,7 +217,8 @@ Changed:
   of the desktop, and released), start at login, Play on launch switched
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
-  scripting interface on a real bus, Always on Top (on X11, and its
+  scripting interface on a real bus, the Accounts menu and switching
+  between real accounts, Always on Top (on X11, and its
   absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, the Skip Songs Heard Recently switch in Preferences, seeking within a song, and choosing the stations
   Shuffle draws from (user.setQuickMix has not been sent to the real
   Pandora), the account line in the main menu (the `isSubscriber`
@@ -289,7 +299,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Make "tired of this song" harder to trigger by accident: undo
       toast or no default shortcut (#352)
 - [x] Compact window mode (#323)
-- [ ] Quick switch between several accounts (#313)
+- [x] Quick switch between several accounts (#313)
 - [x] Copy a link to the song (#46)
 - [ ] Find the song on other services (#217, PR 248)
 - [x] Keep the computer awake while playing (#219, #331)

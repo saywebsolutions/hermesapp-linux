@@ -2,7 +2,8 @@
 //!
 //! Preferences live in `$XDG_CONFIG_HOME/hermes/config.json` and the song history in
 //! `$XDG_STATE_HOME/hermes/history.json`. Both are the files the Python version wrote, read as
-//! they are. The song playing when Hermes quit is in `$XDG_STATE_HOME/hermes/now-playing.json`,
+//! they are; its one `username` and `last_station` become a list of one account. Passwords are
+//! never in these files, only in the keyring. The song playing when Hermes quit is in `$XDG_STATE_HOME/hermes/now-playing.json`,
 //! and when each station was last played in `$XDG_STATE_HOME/hermes/last-played.json`.
 
 use std::cell::RefCell;
@@ -15,9 +16,20 @@ use serde_json::Value;
 
 use crate::pandora::Song;
 
+/// An account that has signed in: its password is in the keyring, under its username.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Account {
+    pub username: String,
+    /// The station it played last; "" for none.
+    pub last_station: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Values {
-    pub username: String,
+    /// Every account that has signed in, each once, in the order they first did.
+    pub accounts: Vec<Account>,
+    /// The username of the account in use; "" for none.
+    pub account: String,
     /// high | medium | low
     pub quality: String,
     /// See [`crate::pandora::SORT_ORDERS`].
@@ -25,7 +37,6 @@ pub struct Values {
     /// Desktop notification for each new song.
     pub notify: bool,
     pub volume: f64,
-    pub last_station: String,
     /// Start the last station playing when Hermes opens; when off it is only selected.
     pub play_on_launch: bool,
     /// Pause when the screen locks, and play again on unlock if the lock paused it.
@@ -49,12 +60,12 @@ pub struct Values {
 impl Default for Values {
     fn default() -> Self {
         Values {
-            username: String::new(),
+            accounts: Vec::new(),
+            account: String::new(),
             quality: "medium".to_string(),
             sort: "date-asc".to_string(),
             notify: true,
             volume: 1.0,
-            last_station: String::new(),
             play_on_launch: true,
             pause_on_lock: false,
             keep_awake: false,
@@ -79,10 +90,9 @@ impl Values {
                 *into = text.to_string();
             }
         };
-        text("username", &mut values.username);
+        values.read_accounts(saved);
         text("quality", &mut values.quality);
         text("sort", &mut values.sort);
-        text("last_station", &mut values.last_station);
         values.notify = saved["notify"].as_bool().unwrap_or(values.notify);
         values.volume = saved["volume"].as_f64().unwrap_or(values.volume);
         values.play_on_launch = saved["play_on_launch"].as_bool().unwrap_or(values.play_on_launch);
@@ -99,6 +109,75 @@ impl Values {
         values.always_on_top = saved["always_on_top"].as_bool().unwrap_or(values.always_on_top);
         values.compact = saved["compact"].as_bool().unwrap_or(values.compact);
         values
+    }
+
+    /// The saved accounts: each with a username, once. Without any, the one `username` and
+    /// `last_station` of older versions, in use.
+    fn read_accounts(&mut self, saved: &Value) {
+        let read = |entry: &Value| {
+            let username = entry["username"].as_str().filter(|name| !name.is_empty())?;
+            let last_station = entry["last_station"].as_str().unwrap_or_default();
+            Some((username.to_string(), last_station.to_string()))
+        };
+        for entry in saved["accounts"].as_array().into_iter().flatten() {
+            if let Some((username, last_station)) = read(entry)
+                && !self.has_account(&username)
+            {
+                self.accounts.push(Account { username, last_station });
+            }
+        }
+        if let Some(account) = saved["account"].as_str().filter(|name| self.has_account(name)) {
+            self.account = account.to_string();
+        }
+        if self.accounts.is_empty()
+            && let Some((username, last_station)) = read(saved)
+        {
+            self.account = username.clone();
+            self.accounts.push(Account { username, last_station });
+        }
+    }
+
+    /// Whether `username` is a saved account.
+    pub fn has_account(&self, username: &str) -> bool {
+        self.accounts.iter().any(|account| account.username == username)
+    }
+
+    /// The last station of the account in use; "" for none.
+    pub fn last_station(&self) -> &str {
+        self.accounts
+            .iter()
+            .find(|account| account.username == self.account)
+            .map_or("", |account| &account.last_station)
+    }
+
+    /// Makes `station_id` the last station of the account in use only.
+    pub fn set_last_station(&mut self, station_id: &str) {
+        if let Some(account) = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.username == self.account)
+        {
+            account.last_station = station_id.to_string();
+        }
+    }
+
+    /// Makes `username` the account in use, adding it to the list if it is not there.
+    pub fn add_account(&mut self, username: &str) {
+        if !self.has_account(username) {
+            self.accounts.push(Account {
+                username: username.to_string(),
+                last_station: String::new(),
+            });
+        }
+        self.account = username.to_string();
+    }
+
+    /// Takes `username` off the list; if it was in use, no account is.
+    pub fn forget_account(&mut self, username: &str) {
+        self.accounts.retain(|account| account.username != username);
+        if self.account == username {
+            self.account.clear();
+        }
     }
 
     /// The saved proxy as a URI. `None` for no proxy of our own, so the system one applies; that
@@ -309,19 +388,19 @@ pub(crate) mod tests {
 }"#;
 
     #[test]
-    fn reads_what_the_python_version_wrote_and_writes_the_same() {
+    fn reads_what_the_python_version_wrote_as_one_account() {
         let dir = Dir::new("config");
         let path = dir.0.join("hermes/config.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, PYTHON_CONFIG).unwrap();
         let settings = Settings::load(path.clone());
         let expected = Values {
-            username: "me@example.com".into(),
+            accounts: vec![account("me@example.com", "4242")],
+            account: "me@example.com".into(),
             quality: "high".into(),
             sort: "name-desc".into(),
             notify: false,
             volume: 0.35,
-            last_station: "4242".into(),
             play_on_launch: true,
             pause_on_lock: false,
             keep_awake: false,
@@ -334,17 +413,139 @@ pub(crate) mod tests {
             compact: false,
         };
         assert_eq!(settings.get(), expected);
+        assert_eq!(settings.get().last_station(), "4242");
 
-        // A change is on disk at once, in the same layout.
-        settings.update(|values| values.last_station = "7".into());
+        // A change is on disk at once, with the account in the list.
+        settings.update(|values| values.set_last_station("7"));
         let saved = fs::read_to_string(&path).unwrap();
-        let written = PYTHON_CONFIG.replace(
-            "\"4242\"\n}",
-            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"keep_awake\": false,\n  \"skip_recent\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false,\n  \"always_on_top\": false,\n  \"compact\": false\n}",
-        );
+        let written = r#"{
+  "accounts": [
+    {
+      "username": "me@example.com",
+      "last_station": "7"
+    }
+  ],
+  "account": "me@example.com",
+  "quality": "high",
+  "sort": "name-desc",
+  "notify": false,
+  "volume": 0.35,
+  "play_on_launch": true,
+  "pause_on_lock": false,
+  "keep_awake": false,
+  "skip_recent": false,
+  "proxy_kind": "none",
+  "proxy_host": "",
+  "proxy_port": null,
+  "proxy_audio": false,
+  "always_on_top": false,
+  "compact": false
+}"#;
         assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
-        assert_eq!(Settings::load(path).get().last_station, "7");
+        assert_eq!(Settings::load(path).get().last_station(), "7");
+    }
+
+    fn account(username: &str, last_station: &str) -> Account {
+        Account {
+            username: username.into(),
+            last_station: last_station.into(),
+        }
+    }
+
+    #[test]
+    fn the_accounts_are_read_and_remembered() {
+        let dir = Dir::new("accounts");
+        let path = dir.0.join("config.json");
+        let read = |content: &str| {
+            fs::write(&path, content).unwrap();
+            Settings::load(path.clone()).get()
+        };
+        // Entries without a username are left out, and a username seen before.
+        let values = read(
+            r#"{"accounts": [{"username": "a", "last_station": "1"}, {"username": ""}, {"last_station": "2"}, 7,
+                {"username": "b", "last_station": 3}, {"username": "a", "last_station": "4"}],
+                "account": "b", "username": "old", "last_station": "9"}"#,
+        );
+        assert_eq!(values.accounts, [account("a", "1"), account("b", "")]);
+        assert_eq!(values.account, "b");
+        // The account in use must be on the list.
+        let values = read(r#"{"accounts": [{"username": "a"}], "account": "c"}"#);
+        assert_eq!(
+            (values.accounts, values.account),
+            (vec![account("a", "")], String::new())
+        );
+        // Without usable accounts, the old username is the one; without either, none.
+        let values = read(r#"{"accounts": [{"username": ""}], "account": "", "username": "old"}"#);
+        assert_eq!(
+            (values.accounts, values.account),
+            (vec![account("old", "")], "old".into())
+        );
+        for nothing in [r#"{"username": ""}"#, r#"{"username": 5, "last_station": "1"}"#, "{}"] {
+            let values = read(nothing);
+            assert_eq!((values.accounts, values.account), (vec![], String::new()), "{nothing}");
+        }
+
+        let settings = Settings::load(dir.0.join("saved.json"));
+        settings.update(|values| {
+            values.add_account("a");
+            values.add_account("b");
+        });
+        let values = Settings::load(dir.0.join("saved.json")).get();
+        assert_eq!(
+            (values.accounts, values.account),
+            (vec![account("a", ""), account("b", "")], "b".into())
+        );
+    }
+
+    #[test]
+    fn adding_an_account_makes_it_the_one_in_use_once() {
+        let mut values = Values::default();
+        values.add_account("a");
+        values.set_last_station("1");
+        values.add_account("b");
+        assert_eq!(values.accounts, [account("a", "1"), account("b", "")]);
+        assert_eq!(values.account, "b");
+        values.add_account("a");
+        assert_eq!(values.accounts, [account("a", "1"), account("b", "")]);
+        assert_eq!(values.account, "a");
+        assert!(values.has_account("b"));
+        assert!(!values.has_account("c"));
+    }
+
+    #[test]
+    fn each_account_has_its_own_last_station() {
+        let mut values = Values::default();
+        values.set_last_station("1"); // no account in use: nowhere to keep it
+        assert_eq!(values.last_station(), "");
+        assert!(values.accounts.is_empty());
+        values.add_account("a");
+        values.set_last_station("1");
+        values.add_account("b");
+        assert_eq!(values.last_station(), "");
+        values.set_last_station("2");
+        assert_eq!(values.last_station(), "2");
+        assert_eq!(values.accounts, [account("a", "1"), account("b", "2")]);
+        values.account.clear();
+        assert_eq!(values.last_station(), "");
+    }
+
+    #[test]
+    fn forgetting_an_account_leaves_the_others() {
+        let mut values = Values::default();
+        values.add_account("a");
+        values.add_account("b");
+        values.forget_account("a");
+        assert_eq!(
+            (values.accounts.clone(), values.account.as_str()),
+            (vec![account("b", "")], "b")
+        );
+        values.add_account("a");
+        values.forget_account("a");
+        assert_eq!(
+            (values.accounts.clone(), values.account.as_str()),
+            (vec![account("b", "")], "")
+        );
     }
 
     #[test]
@@ -368,7 +569,7 @@ pub(crate) mod tests {
             Settings::load(path.clone()).get()
         };
         let values = read(
-            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "keep_awake": 1, "skip_recent": "yes", "future": true,
+            r#"{"username": 5, "accounts": {"username": "a"}, "account": "a", "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "keep_awake": 1, "skip_recent": "yes", "future": true,
                 "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on", "always_on_top": "yes", "compact": "yes"}"#,
         );
         let expected = Values {
