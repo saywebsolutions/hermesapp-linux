@@ -49,6 +49,22 @@ fn remember(history: &mut Vec<Song>, song: Song) {
     history.truncate(HISTORY_LIMIT);
 }
 
+/// How many of the newest history songs count as heard recently.
+pub const RECENT_SONGS: usize = 10;
+/// After this many songs skipped in a row as heard recently, the next one plays.
+const SKIPS_IN_A_ROW: u32 = 3;
+
+/// Whether to skip `song` without playing it: `on` is the setting, `skipped` the songs skipped
+/// this way in a row so far. A song is heard recently when one of the newest [`RECENT_SONGS`] in
+/// `history` has the same title and artist, in any case.
+fn skip_heard(on: bool, song: &Song, history: &[Song], skipped: u32) -> bool {
+    let same = |played: &Song| {
+        played.title.to_lowercase() == song.title.to_lowercase()
+            && played.artist.to_lowercase() == song.artist.to_lowercase()
+    };
+    on && skipped < SKIPS_IN_A_ROW && history.iter().take(RECENT_SONGS).any(same)
+}
+
 /// What to do when the current song ends, in place of playing the next.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum After {
@@ -187,6 +203,10 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     started: Cell<bool>,
     /// What happens when this song ends; any other song clears it.
     after: Cell<Option<After>>,
+    /// Songs skipped in a row as heard recently; see [`skip_heard`].
+    skipped: Cell<u32>,
+    /// The song the player tells of next is the one resumed on launch, which is never skipped.
+    resuming: Cell<bool>,
     listeners: RefCell<Vec<Rc<dyn Fn(&Event)>>>,
 }
 
@@ -240,6 +260,8 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             wait: Box::new(wait),
             started: Cell::default(),
             after: Cell::default(),
+            skipped: Cell::default(),
+            resuming: Cell::default(),
             listeners: RefCell::default(),
         });
         let weak = Rc::downgrade(&app);
@@ -431,6 +453,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                                 play,
                             } => {
                                 app.cancel_retry();
+                                app.resuming.set(true);
                                 app.player.resume(station.clone(), *song, position, play);
                                 if play {
                                     app.played(&station);
@@ -714,6 +737,14 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                 // A song that did not end was skipped; the choice was for it.
                 self.set_after(None);
                 if let Some(song) = self.player.song() {
+                    let on = self.settings.get().skip_recent;
+                    let skipped = self.skipped.get();
+                    if !self.resuming.replace(false) && skip_heard(on, &song, &self.history.borrow(), skipped) {
+                        self.skipped.set(skipped + 1);
+                        self.player.next();
+                        return;
+                    }
+                    self.skipped.set(0);
                     remember(&mut self.history.borrow_mut(), song);
                     self.save_history();
                 }
@@ -867,6 +898,44 @@ mod tests {
         assert_eq!(choose(Some(After::Quit), After::Stop), Some(After::Stop));
     }
 
+    /// A song with `title` by `artist`.
+    fn by(token: &str, title: &str, artist: &str) -> Song {
+        Song {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            ..song(token)
+        }
+    }
+
+    #[test]
+    fn skips_a_song_heard_recently_only_when_asked() {
+        let heard = by("new", "Song", "Band");
+        let history = vec![by("old", "song", "BAND")];
+        assert!(skip_heard(true, &heard, &history, 0));
+        assert!(!skip_heard(false, &heard, &history, 0));
+        assert!(!skip_heard(true, &heard, &[], 0));
+        assert!(!skip_heard(true, &heard, &[by("old", "Song", "Other")], 0));
+        assert!(!skip_heard(true, &heard, &[by("old", "Other", "Band")], 0));
+    }
+
+    #[test]
+    fn only_the_newest_history_songs_count_as_heard_recently() {
+        let heard = by("new", "Song", "Band");
+        let mut history: Vec<_> = (0..RECENT_SONGS).map(|n| by(&n.to_string(), "x", "y")).collect();
+        history.push(by("old", "Song", "Band"));
+        assert!(!skip_heard(true, &heard, &history, 0));
+        history.remove(0);
+        assert!(skip_heard(true, &heard, &history, 0));
+    }
+
+    #[test]
+    fn after_a_few_skips_in_a_row_the_next_song_plays() {
+        let heard = by("new", "Song", "Band");
+        let history = vec![by("old", "Song", "Band")];
+        assert!(skip_heard(true, &heard, &history, SKIPS_IN_A_ROW - 1));
+        assert!(!skip_heard(true, &heard, &history, SKIPS_IN_A_ROW));
+    }
+
     #[test]
     fn history_has_the_newest_song_first_and_each_song_once() {
         let mut history = vec![song("a"), song("b")];
@@ -945,6 +1014,7 @@ mod tests {
             self.call(call);
             self.station.replace(Some(station));
             self.song.replace(Some(song));
+            self.tell(player::Event::Song); // as the real player does
         }
         fn play(self: &Rc<Self>) {
             self.call(Call::Play);
@@ -1865,6 +1935,61 @@ mod tests {
             f.forget();
             f.player().tell(player::Event::State);
             assert_eq!(*f.events.borrow(), [Event::State]);
+        });
+    }
+
+    #[test]
+    fn a_song_heard_recently_is_skipped_unseen_a_few_times_in_a_row() {
+        launched("skip-recent", "1", true, None, |f| {
+            f.app.settings.update(|values| values.skip_recent = true);
+            f.player().sing(rated("a", "1", 0));
+            let tokens = |f: &Fixture| -> Vec<String> { f.app.history().into_iter().map(|song| song.token).collect() };
+            let saved =
+                |f: &Fixture| -> Vec<String> { f.saved_ratings().into_iter().map(|(token, _)| token).collect() };
+            for skip in 1..=SKIPS_IN_A_ROW {
+                f.forget();
+                f.player().sing(by(&format!("b{skip}"), "s", "a"));
+                assert_eq!(*f.player().calls.borrow(), [Call::Next], "{skip}");
+                assert_eq!(tokens(f), ["a"]);
+                assert_eq!(saved(f), ["a"]);
+                assert!(f.events.borrow().is_empty());
+            }
+            // The limit is reached: this one plays, and the count starts again.
+            f.forget();
+            f.player().sing(by("c", "s", "a"));
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(tokens(f), ["c", "a"]);
+            assert!(f.emitted(Event::Song));
+            f.forget();
+            f.player().sing(by("d", "S", "A"));
+            assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+            assert_eq!(tokens(f), ["c", "a"]);
+        });
+    }
+
+    #[test]
+    fn the_song_resumed_on_launch_is_never_skipped() {
+        let values = |values: &mut settings::Values| {
+            values.username = USERNAME.to_string();
+            values.last_station = "1".to_string();
+            values.quality = "high".to_string();
+            values.skip_recent = true;
+        };
+        opened("skip-resume", FakeKeyring::with_password(), values, |f| {
+            let resumed = saved("1");
+            f.app.history.borrow_mut().push(resumed.song.clone());
+            settings::save_now_playing(&f.app.now_playing_path, Some(&resumed)).unwrap();
+            f.app.start();
+            f.settle();
+            assert_eq!(
+                *f.player().calls.borrow(),
+                [Call::Resume("1".to_string(), "s".to_string(), 42.0, true)]
+            );
+            assert!(f.emitted(Event::Song));
+            // Only that song: the next one heard recently is skipped.
+            f.forget();
+            f.player().sing(song("t"));
+            assert_eq!(*f.player().calls.borrow(), [Call::Next]);
         });
     }
 
