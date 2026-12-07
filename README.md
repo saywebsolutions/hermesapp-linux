@@ -59,6 +59,10 @@ libadwaita 1.7; older versions are untested.
   previous song once more, after which the station carries on (in its
   history row's menu). A song whose stream link has run out (after an
   hour) cannot be played again; Hermes says so
+- Ads (on a free account) play, shown as "Advertisement" with the
+  advertiser's name in place of the song. An ad cannot be rated, skipped,
+  sought in, played again, bookmarked or marked as tired, and is not kept
+  in the history. An ad whose sound Pandora does not give is left out
 - Stop or quit after the current song, in the More menu; choosing it again,
   or skipping the song, takes it back
 - History of the last 20 songs, with ratings and links to Pandora
@@ -170,7 +174,9 @@ Changed:
   song), signing in and out, ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
   quitting while one waits), bookmarking a song or its artist, stop or
-  quit after the current song, skipping songs heard recently, Play Again
+  quit after the current song, ads (what is sent to Pandora, that nothing
+  but play and pause acts during one, and that none goes into the history
+  or is resumed), skipping songs heard recently, Play Again
   (what the player is told for the current, previous and run-out song), the
   station actions (choosing which stations Shuffle draws from included), switching
   station by script, failures and retry (the automatic retry only as far as
@@ -187,8 +193,9 @@ Changed:
   items, the Play Again menu items and the replay in GStreamer itself
   (starting a song again, then going on with the queue), the station
   editor's Export button and its file dialog, clicking and dragging
-  the progress bar, and the Shuffle check boxes in the station list have
-  no automated tests.
+  the progress bar, the Shuffle check boxes in the station list, and
+  how an ad shows in the window, the tray, notifications and MPRIS (its
+  controls switched off) have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -201,7 +208,10 @@ Changed:
   scripting interface on a real bus, Always on Top (on X11, and its
   absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, the Skip Songs Heard Recently switch in Preferences, seeking within a song, and choosing the stations
   Shuffle draws from (user.setQuickMix has not been sent to the real
-  Pandora). LRCLIB itself has never been called. No traffic has
+  Pandora), and ads: ad.getAdMetadata and ad.registerAd have not been sent
+  to the real Pandora. That a playlist item with an `adToken` is an ad, and
+  the fields of its answer, are taken from the unofficial API
+  documentation, not checked against Pandora itself. LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -267,7 +277,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
 - [x] Seeking within a song (#163)
-- [ ] Recognise ads and show them as such rather than dropping them
+- [x] Recognise ads and show them as such rather than dropping them
       (#189, #206)
 - [x] Cache album art on disk (#179)
 - [x] Skip songs heard within the last few plays (#356)

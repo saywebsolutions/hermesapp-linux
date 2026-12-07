@@ -934,17 +934,18 @@ impl Window {
         }
         self.progress.set_fraction(0.0);
         self.time.set_label("");
-        if let Some(action) = self
-            .window
-            .lookup_action("copy-link")
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_enabled(song.as_ref().and_then(controls::link).is_some());
-        }
+        self.enable("copy-link", song.as_ref().and_then(controls::link).is_some());
         self.load_art(song.map(|song| song.art).unwrap_or_default());
         self.refresh_ratings();
         self.refresh_state();
         self.refresh_content();
+    }
+
+    /// Makes the window action `name` usable or not.
+    fn enable(&self, name: &str, enabled: bool) {
+        if let Some(action) = self.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+            action.set_enabled(enabled);
+        }
     }
 
     fn load_art(&self, url: String) {
@@ -1004,8 +1005,15 @@ impl Window {
         });
         self.playpause
             .set_tooltip_text(Some(if playing { "Pause" } else { "Play" }));
-        self.like.set_sensitive(song.is_some());
-        self.dislike.set_sensitive(song.is_some());
+        // An ad cannot be rated, sought in, played again or bookmarked.
+        let ad = song.as_ref().is_some_and(Song::is_ad);
+        let rateable = song.is_some() && !ad;
+        self.like.set_sensitive(rateable);
+        self.dislike.set_sensitive(rateable);
+        self.progress.set_sensitive(!ad);
+        for name in ["play-again", "bookmark-song", "bookmark-artist"] {
+            self.enable(name, rateable);
+        }
         self.more.set_sensitive(song.is_some());
         if song.is_none() {
             self.song_title
