@@ -229,7 +229,7 @@ impl Ui {
             "playpause" => app.player.toggle(),
             "play" => app.player.play(),
             "pause" => app.player.pause(),
-            "next" => app.player.next(),
+            "next" => app.next(),
             "like" => app.like(),
             "dislike" => app.dislike(),
             "tired" => app.tired(),
@@ -310,6 +310,13 @@ impl Ui {
         self.keep_awake(false);
         let player = &self.app.player;
         let song = player.song();
+        // An ad plays to its end and cannot be marked as tired.
+        let ad = song.as_ref().is_some_and(|song| song.is_ad());
+        for name in ["next", "tired"] {
+            if let Some(action) = self.application.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(!ad);
+            }
+        }
         if let Some(tray) = self.tray.get() {
             let song = song.clone().unwrap_or_default();
             tray.update(tray::Status {
@@ -328,7 +335,9 @@ impl Ui {
             let (title, body) = controls::notification(&song);
             let notification = gio::Notification::new(&title);
             notification.set_body(Some(&body));
-            notification.add_button("Skip", "app.next");
+            if !ad {
+                notification.add_button("Skip", "app.next");
+            }
             self.application.send_notification(Some("song"), &notification);
         }
     }
