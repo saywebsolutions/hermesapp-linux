@@ -55,6 +55,10 @@ libadwaita 1.7; older versions are untested.
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song" (with Undo for
   5 seconds before Pandora is told), volume
+- Play Again: the current song from the start (in the More menu), or the
+  previous song once more, after which the station carries on (in its
+  history row's menu). A song whose stream link has run out (after an
+  hour) cannot be played again; Hermes says so
 - Stop or quit after the current song, in the More menu; choosing it again,
   or skipping the song, takes it back
 - History of the last 20 songs, with ratings and links to Pandora
@@ -80,6 +84,8 @@ libadwaita 1.7; older versions are untested.
   and lyrics, and optionally the audio; without one the system proxy
   applies
 - Always on top, in the main menu (X11 only; Wayland does not allow it)
+- Compact mode, in the main menu or Ctrl+K: a small window with only the
+  album art, the song, the ratings and the play controls
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -105,7 +111,7 @@ Actions: `playpause`, `play`, `pause`, `next`, `like`, `dislike`, `tired`,
 Shortcuts: Ctrl+Space play/pause, Ctrl+Right next, Ctrl+L like, Ctrl+D
 dislike, Ctrl+T tired, Ctrl+Up volume up, Ctrl+Down volume down, Ctrl+M
 mute, Ctrl+Page Down next station, Ctrl+Page Up previous station, Ctrl+N
-new station, Ctrl+, preferences, Ctrl+Q quit.
+new station, Ctrl+, preferences, Ctrl+K compact mode, Ctrl+Q quit.
 
 Scripts can also read the song and the stations, and switch station, over
 D-Bus: the interface `org.hermesapp.Hermes` at `/org/hermesapp/Hermes`, on
@@ -150,10 +156,13 @@ Changed:
   temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what follows the end of a song; skipping songs heard recently; what the song notification says; pausing on screen lock;
+  stations; what follows the end of a song; skipping songs heard recently; what Play
+  Again plays (the current song, the previous one, one whose link has run
+  out, nothing); what the song notification says; pausing on screen lock;
   when to block suspend while playing and when to release it;
   checking the proxy settings; what the D-Bus scripting methods answer;
-  what a station export file holds) are
+  what a station export file holds; where a click or drag on the progress
+  bar seeks to) are
   tested as functions. The lyrics lookup (the request, and the answers
   found, not found, broken and failed) is tested against a stand-in
   server. The app logic is tested with a stand-in player, keyring and
@@ -161,19 +170,25 @@ Changed:
   song), signing in and out, ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
   quitting while one waits), bookmarking a song or its artist, stop or
-  quit after the current song, skipping songs heard recently, the
+  quit after the current song, skipping songs heard recently, Play Again
+  (what the player is told for the current, previous and run-out song), the
   station actions (choosing which stations Shuffle draws from included), switching
   station by script, failures and retry (the automatic retry only as far as
-  whether it is pending), the history, the stations last played and the volume.
+  whether it is pending), the history, the stations last played, the volume and seeking.
   Saving and reading the Always on Top setting, and offering it only on
-  X11, are tested. GStreamer, the window (the toast's Undo button
+  X11, are tested. Saving and reading the Compact Mode setting, and what
+  compact mode shows and at what size, are tested. GStreamer, the window (the toast's Undo button
   included), the tray, MPRIS, the suspend block itself, the D-Bus wiring
   of the scripting interface, and the Always on Top menu item and its X11
-  effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
+  effect (_NET_WM_STATE_ABOVE), the Compact Mode menu item, its Ctrl+K
+  shortcut and the window's layout and size in compact mode, and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
   items and the clipboard, the Bookmark Song and Bookmark Artist menu
-  items, the station editor's Export button and its file dialog, and the
-  Shuffle check boxes in the station list have no automated tests.
+  items, the Play Again menu items and the replay in GStreamer itself
+  (starting a song again, then going on with the queue), the station
+  editor's Export button and its file dialog, clicking and dragging
+  the progress bar, and the Shuffle check boxes in the station list have
+  no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -184,8 +199,7 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), Stop or Quit After This Song, bookmarks, the Skip
-  Songs Heard Recently switch in Preferences, and choosing the stations
+  absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, the Skip Songs Heard Recently switch in Preferences, seeking within a song, and choosing the stations
   Shuffle draws from (user.setQuickMix has not been sent to the real
   Pandora). LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
@@ -245,21 +259,21 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 ### Requested upstream, never built
 
-- [ ] Replay the current or previous song (#295, #318, PR 325)
+- [x] Replay the current or previous song (#295, #318, PR 325)
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
 - [x] Choose which stations Shuffle draws from (#101, #201)
 - [x] Stop or quit after the current song (#338)
 - [x] Sort stations by last played (#238, #329)
 - [x] Bookmark a song or artist (#344)
 - [ ] Move a song's rating to another station (#152); needs API research
-- [ ] Seeking within a song (#163)
+- [x] Seeking within a song (#163)
 - [ ] Recognise ads and show them as such rather than dropping them
       (#189, #206)
 - [x] Cache album art on disk (#179)
 - [x] Skip songs heard within the last few plays (#356)
 - [x] Make "tired of this song" harder to trigger by accident: undo
       toast or no default shortcut (#352)
-- [ ] Compact window mode (#323)
+- [x] Compact window mode (#323)
 - [ ] Quick switch between several accounts (#313)
 - [x] Copy a link to the song (#46)
 - [ ] Find the song on other services (#217, PR 248)

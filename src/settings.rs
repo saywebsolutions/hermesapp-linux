@@ -42,6 +42,8 @@ pub struct Values {
     pub proxy_audio: bool,
     /// Keep the window above others; X11 only.
     pub always_on_top: bool,
+    /// The small window that shows only the player.
+    pub compact: bool,
 }
 
 impl Default for Values {
@@ -62,6 +64,7 @@ impl Default for Values {
             proxy_port: None,
             proxy_audio: false,
             always_on_top: false,
+            compact: false,
         }
     }
 }
@@ -94,6 +97,7 @@ impl Values {
             .filter(|port| *port != 0);
         values.proxy_audio = saved["proxy_audio"].as_bool().unwrap_or(values.proxy_audio);
         values.always_on_top = saved["always_on_top"].as_bool().unwrap_or(values.always_on_top);
+        values.compact = saved["compact"].as_bool().unwrap_or(values.compact);
         values
     }
 
@@ -327,6 +331,7 @@ pub(crate) mod tests {
             proxy_port: None,
             proxy_audio: false,
             always_on_top: false,
+            compact: false,
         };
         assert_eq!(settings.get(), expected);
 
@@ -335,7 +340,7 @@ pub(crate) mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         let written = PYTHON_CONFIG.replace(
             "\"4242\"\n}",
-            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"keep_awake\": false,\n  \"skip_recent\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false,\n  \"always_on_top\": false\n}",
+            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"keep_awake\": false,\n  \"skip_recent\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false,\n  \"always_on_top\": false,\n  \"compact\": false\n}",
         );
         assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
@@ -364,7 +369,7 @@ pub(crate) mod tests {
         };
         let values = read(
             r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "keep_awake": 1, "skip_recent": "yes", "future": true,
-                "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on", "always_on_top": "yes"}"#,
+                "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on", "always_on_top": "yes", "compact": "yes"}"#,
         );
         let expected = Values {
             quality: "low".into(),
@@ -421,6 +426,17 @@ pub(crate) mod tests {
         assert!(!Settings::load(path.clone()).get().always_on_top);
         Settings::load(path.clone()).update(|values| values.always_on_top = true);
         assert!(Settings::load(path).get().always_on_top);
+    }
+
+    #[test]
+    fn compact_is_off_by_default_and_remembered() {
+        assert!(!Values::default().compact);
+        let dir = Dir::new("compact");
+        let path = dir.0.join("config.json");
+        fs::write(&path, r#"{"quality": "low"}"#).unwrap();
+        assert!(!Settings::load(path.clone()).get().compact);
+        Settings::load(path.clone()).update(|values| values.compact = true);
+        assert!(Settings::load(path).get().compact);
     }
 
     #[test]

@@ -1,17 +1,17 @@
 //! The main window: sign-in, station list, history and the player.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use crate::app::{App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
+use crate::app::{Again, App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
 use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, quickmix_choice, sort_stations};
-use crate::player::Playback;
+use crate::player::{Playback, Seek, seek_target};
 use crate::{controls, dialogs, settings};
 
 fn clock(seconds: Option<f64>) -> String {
@@ -64,6 +64,10 @@ pub struct Window {
     rows: RefCell<Vec<Station>>,
     history: gtk::ListBox,
     split: adw::OverlaySplitView,
+    /// The button that shows and hides the sidebar.
+    toggle: gtk::ToggleButton,
+    /// The window's size before compact mode, to go back to.
+    size_before_compact: Cell<Option<(i32, i32)>>,
     // Content.
     title: adw::WindowTitle,
     content: gtk::Stack,
@@ -78,6 +82,8 @@ pub struct Window {
     song_artist: gtk::Label,
     song_album: gtk::Label,
     progress: gtk::ProgressBar,
+    /// The progress bar is being dragged: the timer leaves it alone.
+    dragging: Cell<bool>,
     time: gtk::Label,
     like: gtk::ToggleButton,
     dislike: gtk::Button,
@@ -198,8 +204,8 @@ impl Window {
         let art_stack = gtk::Stack::builder()
             .overflow(gtk::Overflow::Hidden)
             .halign(gtk::Align::Center)
-            .width_request(256)
-            .height_request(256)
+            .width_request(controls::layout(false).art_size)
+            .height_request(controls::layout(false).art_size)
             .css_classes(["card"])
             .build();
         art_stack.add_named(&placeholder, Some("none"));
@@ -229,6 +235,7 @@ impl Window {
 
         let more_menu = gio::Menu::new();
         let section = gio::Menu::new();
+        section.append(Some("Play Again"), Some("win.play-again"));
         section.append(Some("Tired of This Song"), Some("app.tired"));
         section.append(Some("Bookmark Song"), Some("win.bookmark-song"));
         section.append(Some("Bookmark Artist"), Some("win.bookmark-artist"));
@@ -317,6 +324,7 @@ impl Window {
         if on_x11 {
             section.append(Some("Always on Top"), Some("win.always-on-top"));
         }
+        section.append(Some("Compact Mode"), Some("win.compact-mode"));
         section.append(Some("Sign Out"), Some("app.sign-out"));
         menu.append_section(None, &section);
         let section = gio::Menu::new();
@@ -373,8 +381,8 @@ impl Window {
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title("Hermes")
-            .default_width(880)
-            .default_height(660)
+            .default_width(controls::FULL_SIZE.0)
+            .default_height(controls::FULL_SIZE.1)
             .content(&toasts)
             .build();
         let narrow =
@@ -398,6 +406,8 @@ impl Window {
             rows: RefCell::default(),
             history,
             split,
+            toggle,
+            size_before_compact: Cell::default(),
             title,
             content,
             status,
@@ -409,6 +419,7 @@ impl Window {
             song_artist,
             song_album,
             progress,
+            dragging: Cell::default(),
             time,
             like,
             dislike,
@@ -421,6 +432,7 @@ impl Window {
         if on_x11 {
             this.add_always_on_top();
         }
+        this.add_compact_mode(application);
         this.refresh_stations();
         this.refresh_history();
         this.refresh_song();
@@ -474,6 +486,13 @@ impl Window {
             let rows = this.rows.borrow();
             rows.get(row.index() as usize).is_none_or(|station| this.shows(station))
         });
+        // A click seeks at once; a drag shows where it is and seeks when the button is let go.
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(on!(|this, _, x, _| this.drag_to(x, false)));
+        let moved = |gesture: &gtk::GestureDrag, dx: f64| gesture.start_point().map_or(dx, |(x, _)| x + dx);
+        drag.connect_drag_update(on!(|this, gesture, dx, _| this.drag_to(moved(gesture, dx), false)));
+        drag.connect_drag_end(on!(|this, gesture, dx, _| this.drag_to(moved(gesture, dx), true)));
+        self.progress.add_controller(drag);
         self.app.listen(on!(|this, event| this.on_event(event)));
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(500), move || match weak.upgrade() {
@@ -550,6 +569,9 @@ impl Window {
             Some(glib::VariantTy::INT32),
             history(Box::new(|this, song| this.copy_link(&song))),
         );
+        for (name, chosen) in [("play-again", Again::Current), ("play-again-previous", Again::Previous)] {
+            add(name, None, Box::new(move |this, _| this.app.play_again(chosen)));
+        }
         add(
             "copy-link",
             None,
@@ -616,6 +638,50 @@ impl Window {
                 action.state().and_then(|state| state.get()).unwrap_or(false),
             );
         });
+    }
+
+    /// The "Compact Mode" check item and its shortcut: saved at once, and the window opens in the
+    /// saved mode.
+    fn add_compact_mode(self: &Rc<Self>, application: &adw::Application) {
+        let saved = self.app.settings.get().compact;
+        let action = gio::SimpleAction::new_stateful("compact-mode", None, &saved.to_variant());
+        let weak = Rc::downgrade(self);
+        action.connect_change_state(move |action, state| {
+            let (Some(this), Some(on)) = (weak.upgrade(), state.and_then(bool::from_variant)) else {
+                return;
+            };
+            action.set_state(&on.to_variant());
+            this.app.settings.update(|values| values.compact = on);
+            this.apply_compact(on);
+        });
+        self.window.add_action(&action);
+        application.set_accels_for_action("win.compact-mode", &["<Primary>k"]);
+        self.apply_compact(saved);
+    }
+
+    /// Shows the full window, or only the player in a small one.
+    fn apply_compact(&self, on: bool) {
+        let layout = controls::layout(on);
+        self.toggle.set_visible(layout.sidebar);
+        self.split.set_show_sidebar(layout.sidebar);
+        self.split.set_enable_show_gesture(layout.sidebar);
+        for widget in [
+            self.song_album.upcast_ref::<gtk::Widget>(),
+            self.progress.upcast_ref(),
+            self.time.upcast_ref(),
+        ] {
+            widget.set_visible(layout.details);
+        }
+        self.art_stack.set_size_request(layout.art_size, layout.art_size);
+        let before = if on {
+            self.size_before_compact.set(Some(self.window.default_size()));
+            None
+        } else {
+            self.size_before_compact.take()
+        };
+        let (width, height) = controls::window_size(on, before);
+        self.window.unmaximize();
+        self.window.set_default_size(width, height);
     }
 
     fn on_event(self: &Rc<Self>, event: &Event) {
@@ -951,6 +1017,7 @@ impl Window {
 
     fn refresh_history(&self) {
         self.history.remove_all();
+        let previous = self.app.previous().map(|song| song.token);
         for (index, song) in self.app.history().iter().enumerate() {
             let row = adw::ActionRow::builder()
                 .use_markup(false)
@@ -969,6 +1036,9 @@ impl Window {
             }
             let menu = gio::Menu::new();
             let section = gio::Menu::new();
+            if previous.as_ref() == Some(&song.token) {
+                section.append(Some("Play Again"), Some("win.play-again-previous"));
+            }
             let index = (index as i32).to_variant();
             section.append_item(&menu_item(
                 if song.rating > 0 { "Remove Like" } else { "Like" },
@@ -1017,10 +1087,13 @@ impl Window {
 
     fn tick(&self) {
         let player = &self.app.player;
-        if player.song().is_none() || player.loading() || !self.window.is_visible() {
+        if player.song().is_none() || player.loading() || self.dragging.get() || !self.window.is_visible() {
             return;
         }
-        let (position, duration) = (player.position(), player.duration());
+        self.show_time(player.position(), player.duration());
+    }
+
+    fn show_time(&self, position: Option<f64>, duration: Option<f64>) {
         self.time
             .set_label(&format!("{} / {}", clock(position), clock(duration)));
         let fraction = match (position, duration) {
@@ -1028,6 +1101,22 @@ impl Window {
             _ => 0.0,
         };
         self.progress.set_fraction(fraction);
+    }
+
+    /// The pointer is at `x` on the progress bar; `release` when the button is let go.
+    fn drag_to(self: &Rc<Self>, x: f64, release: bool) {
+        let duration = self.app.player.duration();
+        let target = seek_target(x / f64::from(self.progress.width().max(1)), duration);
+        self.dragging.set(!release && target != Seek::Nothing);
+        let shown = match target {
+            Seek::To(position) => Some(position),
+            Seek::Next => duration,
+            Seek::Nothing => return,
+        };
+        self.show_time(shown, duration);
+        if release {
+            self.app.seek(target);
+        }
     }
 }
 
