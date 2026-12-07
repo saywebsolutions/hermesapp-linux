@@ -1,5 +1,5 @@
 //! The rules behind the volume and station shortcuts, the song notification, the song link, the
-//! screen lock and the suspend block.
+//! screen lock, the suspend block and the compact window.
 
 use crate::pandora::{Song, Station};
 
@@ -73,6 +73,48 @@ pub fn screen_lock(locked: bool, enabled: bool, playing: bool, paused_by_lock: b
 pub fn keep_awake(enabled: bool, playing: bool, quitting: bool, inhibited: bool) -> Option<bool> {
     let want = enabled && playing && !quitting;
     (want != inhibited).then_some(want)
+}
+
+/// The window's size when it opens, and when compact mode ends with no size to go back to.
+pub const FULL_SIZE: (i32, i32) = (880, 660);
+/// The window's size in compact mode.
+pub const COMPACT_SIZE: (i32, i32) = (360, 400);
+
+/// What the window shows.
+#[derive(Debug, PartialEq)]
+pub struct Layout {
+    /// The station and history sidebar, and its toggle button.
+    pub sidebar: bool,
+    /// The album line, the progress bar and the time.
+    pub details: bool,
+    /// The width and height of the album art.
+    pub art_size: i32,
+}
+
+/// What the window shows in compact mode, or in the full window.
+pub fn layout(compact: bool) -> Layout {
+    if compact {
+        Layout {
+            sidebar: false,
+            details: false,
+            art_size: 128,
+        }
+    } else {
+        Layout {
+            sidebar: true,
+            details: true,
+            art_size: 256,
+        }
+    }
+}
+
+/// The window's size in compact mode, or out of it: the size it had `before`, or the full size.
+pub fn window_size(compact: bool, before: Option<(i32, i32)>) -> (i32, i32) {
+    if compact {
+        COMPACT_SIZE
+    } else {
+        before.unwrap_or(FULL_SIZE)
+    }
 }
 
 #[cfg(test)]
@@ -253,5 +295,32 @@ mod tests {
     fn nothing_changes_nothing_is_done() {
         assert_eq!(keep_awake(true, true, false, true), None);
         assert_eq!(keep_awake(true, false, false, false), None);
+    }
+
+    #[test]
+    fn compact_mode_shows_only_the_player_with_smaller_art() {
+        assert_eq!(
+            layout(false),
+            Layout {
+                sidebar: true,
+                details: true,
+                art_size: 256
+            }
+        );
+        assert_eq!(
+            layout(true),
+            Layout {
+                sidebar: false,
+                details: false,
+                art_size: 128
+            }
+        );
+    }
+
+    #[test]
+    fn compact_mode_makes_the_window_small_and_gives_back_its_size() {
+        assert_eq!(window_size(true, Some((1000, 800))), (360, 400));
+        assert_eq!(window_size(false, Some((1000, 800))), (1000, 800));
+        assert_eq!(window_size(false, None), (880, 660));
     }
 }
