@@ -7,7 +7,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use crate::app::{App, Event, Screen, TIRED_UNDO_SECONDS};
+use crate::app::{App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
 use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, sort_stations};
@@ -230,6 +230,8 @@ impl Window {
         let more_menu = gio::Menu::new();
         let section = gio::Menu::new();
         section.append(Some("Tired of This Song"), Some("app.tired"));
+        section.append(Some("Bookmark Song"), Some("win.bookmark-song"));
+        section.append(Some("Bookmark Artist"), Some("win.bookmark-artist"));
         more_menu.append_section(None, &section);
         let section = gio::Menu::new();
         section.append(Some("Stop After This Song"), Some("app.stop-after"));
@@ -557,6 +559,22 @@ impl Window {
                 }
             }),
         );
+        for (name, kind) in [("song", Bookmark::Song), ("artist", Bookmark::Artist)] {
+            add(
+                &format!("history-bookmark-{name}"),
+                Some(glib::VariantTy::INT32),
+                history(Box::new(move |this, song| this.app.bookmark(song, kind))),
+            );
+            add(
+                &format!("bookmark-{name}"),
+                None,
+                Box::new(move |this, _| {
+                    if let Some(song) = this.app.player.song() {
+                        this.app.bookmark(song, kind);
+                    }
+                }),
+            );
+        }
         add(
             "open-url",
             text,
@@ -954,6 +972,8 @@ impl Window {
                 &index,
             ));
             section.append_item(&menu_item("Lyrics", "win.history-lyrics", &index));
+            section.append_item(&menu_item("Bookmark Song", "win.history-bookmark-song", &index));
+            section.append_item(&menu_item("Bookmark Artist", "win.history-bookmark-artist", &index));
             menu.append_section(None, &section);
             let section = gio::Menu::new();
             for (text, url) in [
