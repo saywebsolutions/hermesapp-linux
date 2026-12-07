@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -173,6 +174,8 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     retry_timer: RefCell<Option<glib::SourceId>>,
     /// The song waiting to be reported as tired, and the timer that reports it.
     tired: RefCell<Option<(Song, glib::JoinHandle<()>)>>,
+    /// Waits the given seconds; see [`App::new`].
+    wait: Box<dyn Fn(u32) -> Pin<Box<dyn Future<Output = ()>>>>,
     /// The last station was resumed, which happens once per launch.
     started: Cell<bool>,
     /// What happens when this song ends; any other song clears it.
@@ -182,13 +185,15 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
 
 impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     /// `player` makes the player once Pandora and the settings exist. `state_dir` holds the
-    /// history, the song playing at quit and when each station was last played.
+    /// history, the song playing at quit and when each station was last played. `wait` waits the
+    /// given seconds, as [`glib::timeout_future_seconds`] does; tests move it forward at once.
     pub fn new(
         settings: Settings,
         transport: T,
         state_dir: PathBuf,
         keyring: Box<dyn Keyring>,
         player: impl FnOnce(Rc<Pandora<T>>, Rc<Settings>) -> Result<Rc<P>, String>,
+        wait: impl Fn(u32) -> Pin<Box<dyn Future<Output = ()>>> + 'static,
     ) -> Result<Rc<Self>, String> {
         let settings = Rc::new(settings);
         let password = Rc::new(RefCell::new(None::<String>));
@@ -225,6 +230,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             retry: Cell::default(),
             retry_timer: RefCell::default(),
             tired: RefCell::default(),
+            wait: Box::new(wait),
             started: Cell::default(),
             after: Cell::default(),
             listeners: RefCell::default(),
@@ -512,10 +518,11 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     pub fn tired(self: &Rc<Self>) {
         let Some(song) = self.player.song() else { return };
         glib::spawn_future_local(self.send_tired());
+        let wait = (self.wait)(TIRED_UNDO_SECONDS);
         let weak = Rc::downgrade(self);
         let token = song.token.clone();
         let timer = glib::spawn_future_local(async move {
-            glib::timeout_future_seconds(TIRED_UNDO_SECONDS).await;
+            wait.await;
             let Some(app) = weak.upgrade() else { return };
             // This timer is the one running: nothing to cancel.
             if let Some((song, _)) = app.take_tired(&token) {
@@ -996,6 +1003,28 @@ mod tests {
         events: Rc<RefCell<Vec<Event>>>,
         history_path: PathBuf,
         context: glib::MainContext,
+        clock: Rc<FakeClock>,
+    }
+
+    /// Time that passes only when a test says so.
+    #[derive(Default)]
+    struct FakeClock {
+        seconds: Cell<u32>,
+        waiting: RefCell<Vec<std::task::Waker>>,
+    }
+
+    impl FakeClock {
+        /// Waits until `seconds` from now have passed on this clock.
+        fn wait(self: &Rc<Self>, seconds: u32) -> Pin<Box<dyn Future<Output = ()>>> {
+            let (clock, due) = (self.clone(), self.seconds.get() + seconds);
+            Box::pin(std::future::poll_fn(move |cx| {
+                if clock.seconds.get() >= due {
+                    return std::task::Poll::Ready(());
+                }
+                clock.waiting.borrow_mut().push(cx.waker().clone());
+                std::task::Poll::Pending
+            }))
+        }
     }
 
     impl Fixture {
@@ -1004,13 +1033,12 @@ mod tests {
             while self.context.iteration(false) {}
         }
 
-        /// Lets the app work for `seconds`, timers included.
+        /// Lets the app work for `seconds` on the fake clock, its waits included.
         fn wait(&self, seconds: u32) {
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds.into());
-            while std::time::Instant::now() < end {
-                self.settle();
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            self.settle();
+            self.clock.seconds.set(self.clock.seconds.get() + seconds);
+            self.clock.waiting.take().into_iter().for_each(std::task::Waker::wake);
+            self.settle();
         }
 
         /// The songs reported as tired, in order.
@@ -1075,12 +1103,15 @@ mod tests {
         );
         let keyring = Rc::new(keyring);
         let history_path = dir.0.join("history.json");
+        let clock = Rc::new(FakeClock::default());
+        let waits = clock.clone();
         let app = App::new(
             settings,
             server.clone(),
             dir.0.clone(),
             Box::new(keyring.clone()),
             |_, _| Ok(Rc::new(FakePlayer::default())),
+            move |seconds| waits.wait(seconds),
         )
         .unwrap();
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -1093,6 +1124,7 @@ mod tests {
             events,
             history_path,
             context: glib::MainContext::new(),
+            clock,
         };
         fixture.context.with_thread_default(|| test(&fixture)).unwrap();
     }
@@ -1224,8 +1256,10 @@ mod tests {
             let state_dir = f.app.last_played_path.parent().unwrap().to_path_buf();
             let settings = Settings::load(state_dir.join("config.json"));
             let keyring = Box::new(FakeKeyring::default());
-            let again: Rc<TestApp> = App::new(settings, server(), state_dir, keyring, |_, _| {
-                Ok(Rc::new(FakePlayer::default()))
+            let player = |_: Rc<_>, _: Rc<_>| Ok(Rc::new(FakePlayer::default()));
+            let clock = f.clock.clone();
+            let again: Rc<TestApp> = App::new(settings, server(), state_dir, keyring, player, move |seconds| {
+                clock.wait(seconds)
             })
             .unwrap();
             assert_eq!(again.last_played(), f.app.last_played());
@@ -1538,6 +1572,21 @@ mod tests {
             f.wait(TIRED_UNDO_SECONDS + 2);
             assert_eq!(f.slept(), ["t"]);
         });
+    }
+
+    /// The tests of this module wait on no real clock: run on their own, they are done in well
+    /// under a second, timers included.
+    #[test]
+    fn the_tests_wait_on_no_real_clock() {
+        let start = std::time::Instant::now();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["app::tests::", "--skip", "the_tests_wait_on_no_real_clock"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "the tests took {took:?}");
     }
 
     // stations
