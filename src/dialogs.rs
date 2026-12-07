@@ -9,7 +9,7 @@ use gtk::{gdk, glib};
 use crate::app::{App, Event};
 use crate::lyrics::{lookup, shown};
 use crate::net::Http;
-use crate::pandora::{Entry, SORT_ORDERS, Song, Station, StationInfo, has_seed, sort_entries};
+use crate::pandora::{Entry, SORT_ORDERS, Song, Station, StationInfo, export_station, has_seed, sort_entries};
 use crate::settings::{PROXY_KINDS, proxy_uri};
 use crate::{APP_ID, autostart};
 
@@ -285,7 +285,15 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
         .visible(false)
         .build();
     let order = combo("Sort By", "", &SORT_LABELS[..4], 0);
-    let sort = adw::PreferencesGroup::builder().visible(false).build();
+    // In the group that shows once the seeds and ratings have loaded, so it waits for them.
+    let export = gtk::Button::builder()
+        .label("Export…")
+        .valign(gtk::Align::Center)
+        .build();
+    let sort = adw::PreferencesGroup::builder()
+        .header_suffix(&export)
+        .visible(false)
+        .build();
     sort.add(&order);
     let editor = Rc::new(Editor {
         app: app.clone(),
@@ -329,6 +337,8 @@ pub fn station(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, station: &Station)
             editor.add_seed(token)
         });
     });
+    let this = editor.clone();
+    export.connect_clicked(move |_| this.export());
     let this = editor.clone();
     order.connect_selected_notify(move |row| {
         this.order.set(row.selected() as usize);
@@ -424,6 +434,31 @@ impl Editor {
                     }
                 }
             });
+        });
+    }
+
+    /// Writes what the editor shows to a file the user picks.
+    fn export(self: &Rc<Self>) {
+        let file_dialog = gtk::FileDialog::builder()
+            .initial_name(format!("{}.json", self.station.name))
+            .build();
+        let parent = self.dialog.root().and_downcast::<gtk::Window>();
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            // An error here is the dialog cancelled: nothing to write.
+            let Ok(file) = file_dialog.save_future(parent.as_ref()).await else {
+                return;
+            };
+            let Some(path) = file.path() else {
+                return this.dialog.add_toast(adw::Toast::new("Cannot write to this place"));
+            };
+            let text = export_station(&this.station.name, &this.info.borrow());
+            let toast = match std::fs::write(&path, text) {
+                Ok(()) => "Station exported".to_string(),
+                Err(error) => format!("Could not export: {error}"),
+            };
+            this.dialog
+                .add_toast(adw::Toast::new(&glib::markup_escape_text(&toast)));
         });
     }
 
