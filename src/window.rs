@@ -944,9 +944,9 @@ impl Window {
         self.history.remove_all();
         for (index, song) in self.app.history().iter().enumerate() {
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(&song.title)
                 .subtitle(&song.artist)
-                .use_markup(false)
                 .title_lines(1)
                 .subtitle_lines(1)
                 .build();

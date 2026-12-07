@@ -71,8 +71,8 @@ pub fn rename(parent: &impl IsA<gtk::Widget>, current: &str, on_rename: impl Fn(
 
 fn result_row(title: &str, on_activate: impl Fn() + 'static) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
-        .title(title)
         .use_markup(false)
+        .title(title)
         .activatable(true)
         .build();
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
@@ -225,7 +225,7 @@ impl Search {
         };
         let mut rows = Vec::new();
         for genre in genres {
-            let expander = adw::ExpanderRow::builder().title(&genre.name).use_markup(false).build();
+            let expander = adw::ExpanderRow::builder().use_markup(false).title(&genre.name).build();
             let mut stations = genre.stations;
             stations.sort_by_key(|(name, _)| name.to_lowercase());
             for (name, token) in &stations {
@@ -393,9 +393,9 @@ impl Editor {
     fn add_row(self: &Rc<Self>, kind: Kind, entry: Entry) {
         let subtitle = if entry.song.is_empty() { "" } else { &entry.artist };
         let row = adw::ActionRow::builder()
+            .use_markup(false)
             .title(entry.title())
             .subtitle(subtitle)
-            .use_markup(false)
             .build();
         let button = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
