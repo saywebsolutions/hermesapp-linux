@@ -360,6 +360,11 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         self.after.get()
     }
 
+    /// An ad plays: it cannot be rated, skipped, sought in, played again or marked as tired.
+    fn in_ad(&self) -> bool {
+        self.player.song().is_some_and(|song| song.is_ad())
+    }
+
     fn show(&self, screen: Screen) {
         self.screen.replace(screen);
         self.emit(Event::Screen);
@@ -607,7 +612,9 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     /// [`TIRED_UNDO_SECONDS`], so that [`Self::undo_tired`] can take it back; a song still waiting
     /// from before is sent at once.
     pub fn tired(self: &Rc<Self>) {
-        let Some(song) = self.player.song() else { return };
+        let Some(song) = self.player.song().filter(|song| !song.is_ad()) else {
+            return;
+        };
         glib::spawn_future_local(self.send_tired());
         let wait = (self.wait)(TIRED_UNDO_SECONDS);
         let weak = Rc::downgrade(self);
@@ -666,6 +673,9 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
 
     /// Plays the current song from the start, or the previous one now; the queue stays as it is.
     pub fn play_again(self: &Rc<Self>, chosen: Again) {
+        if self.in_ad() {
+            return;
+        }
         let current = self.player.song();
         let quality = self.settings.get().quality;
         let replay = replay(
@@ -699,6 +709,9 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     /// Like or dislike; doing the same again removes the rating.
     pub fn rate(self: &Rc<Self>, song: Song, liked: bool) {
         self.emit(Event::Ratings); // undo a toggled button until Pandora confirms
+        if song.is_ad() {
+            return;
+        }
         let rating = rating_after(song.rating, liked);
         let Some(station) = self.pandora.station_for_id(&song.station_id) else {
             return self.toast("This song's station no longer exists.");
@@ -727,6 +740,9 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
 
     /// Bookmarks `song` or its artist, and says so.
     pub fn bookmark(self: &Rc<Self>, song: Song, kind: Bookmark) {
+        if song.is_ad() {
+            return;
+        }
         self.spawn(|app| async move {
             let (done, told) = match kind {
                 Bookmark::Song => (
@@ -768,9 +784,16 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     /// Does what a click or drag on the progress bar asks; the next song as the Next button does.
     pub fn seek(self: &Rc<Self>, target: player::Seek) {
         match target {
-            player::Seek::To(position) => self.player.seek(position),
-            player::Seek::Next => self.player.next(),
-            player::Seek::Nothing => {}
+            player::Seek::To(position) if !self.in_ad() => self.player.seek(position),
+            player::Seek::Next => self.next(),
+            _ => {}
+        }
+    }
+
+    /// The next song, as the Next button asks; an ad plays to its end.
+    pub fn next(self: &Rc<Self>) {
+        if !self.in_ad() {
+            self.player.next();
         }
     }
 
@@ -807,7 +830,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         let now_playing = self
             .player
             .station()
-            .zip(self.player.song())
+            .zip(self.player.song().filter(|song| !song.is_ad()))
             .map(|(station, song)| NowPlaying {
                 station_id: station.station_id,
                 song,
@@ -818,22 +841,41 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         }
     }
 
+    /// Tells Pandora that an ad started. It plays all the same if that fails.
+    fn register_ad(self: &Rc<Self>, tracking: Vec<String>) {
+        let station_id = self
+            .player
+            .station()
+            .map(|station| station.station_id)
+            .unwrap_or_default();
+        self.spawn(|app| async move {
+            if let Err(error) = app.pandora.register_ad(&station_id, &tracking).await {
+                eprintln!("hermes: cannot register the ad: {error}");
+            }
+        });
+    }
+
     fn on_player(self: &Rc<Self>, event: player::Event) {
         match event {
             player::Event::Song => {
                 // A song that did not end was skipped; the choice was for it.
                 self.set_after(None);
-                if let Some(song) = self.player.song() {
-                    let on = self.settings.get().skip_recent;
-                    let skipped = self.skipped.get();
-                    if !self.chosen.replace(false) && skip_heard(on, &song, &self.history.borrow(), skipped) {
-                        self.skipped.set(skipped + 1);
-                        self.player.next();
-                        return;
+                match self.player.song() {
+                    // An ad is never skipped, nor kept in the history.
+                    Some(Song { ad: Some(ad), .. }) => self.register_ad(ad.tracking),
+                    Some(song) => {
+                        let on = self.settings.get().skip_recent;
+                        let skipped = self.skipped.get();
+                        if !self.chosen.replace(false) && skip_heard(on, &song, &self.history.borrow(), skipped) {
+                            self.skipped.set(skipped + 1);
+                            self.player.next();
+                            return;
+                        }
+                        self.skipped.set(0);
+                        remember(&mut self.history.borrow_mut(), song);
+                        self.save_history();
                     }
-                    self.skipped.set(0);
-                    remember(&mut self.history.borrow_mut(), song);
-                    self.save_history();
+                    None => {}
                 }
                 self.emit(Event::Song);
             }
@@ -2275,6 +2317,87 @@ mod tests {
             f.app.seek(player::Seek::Next);
             assert_eq!(*f.player().calls.borrow(), [Call::Seek(100.0), Call::Next]);
         });
+    }
+
+    // ads
+
+    /// An ad by "Acme" that started just now, with the tracking token "x".
+    fn advert(token: &str) -> Song {
+        Song {
+            title: crate::pandora::AD_TITLE.to_string(),
+            artist: "Acme".to_string(),
+            ad: Some(crate::pandora::Ad {
+                tracking: vec!["x".to_string()],
+            }),
+            ..fresh(token)
+        }
+    }
+
+    #[test]
+    fn during_an_ad_nothing_rates_skips_seeks_bookmarks_or_plays_again() {
+        launched("ad-actions", "1", true, None, |f| {
+            f.player().sing(fresh("old"));
+            f.player().sing(advert("ad"));
+            f.settle();
+            f.forget();
+            f.app.like();
+            f.app.dislike();
+            f.app.tired();
+            f.app.bookmark(advert("ad"), Bookmark::Song);
+            f.app.bookmark(advert("ad"), Bookmark::Artist);
+            f.app.play_again(Again::Current);
+            f.app.play_again(Again::Previous);
+            f.app.seek(player::Seek::To(5.0));
+            f.app.seek(player::Seek::Next);
+            f.app.next();
+            f.wait(TIRED_UNDO_SECONDS);
+            assert!(f.server.methods().is_empty());
+            assert!(f.player().calls.borrow().is_empty());
+            assert!(f.toasts().is_empty());
+            assert!(f.events.borrow().iter().all(|event| *event == Event::Ratings));
+
+            // At its end the next song plays, and then Next works again.
+            f.player().tell(player::Event::Ended);
+            f.player().sing(fresh("new"));
+            f.app.next();
+            assert_eq!(*f.player().calls.borrow(), [Call::Next, Call::Next]);
+        });
+    }
+
+    #[test]
+    fn an_ad_is_registered_never_skipped_and_kept_out_of_the_history() {
+        for refused in [false, true] {
+            launched("ad-start", "1", true, None, |f| {
+                f.app.settings.update(|values| values.skip_recent = true);
+                // A song with the same title and artist was heard just now.
+                f.player().sing(Song {
+                    ad: None,
+                    ..advert("a")
+                });
+                f.forget();
+                if refused {
+                    f.server.fail("ad.registerAd", 0);
+                }
+                f.player().sing(advert("ad"));
+                f.settle();
+                let sent = f.server.last();
+                assert_eq!(
+                    (sent.0.as_str(), &sent.1["stationId"], &sent.1["adTrackingTokens"]),
+                    ("ad.registerAd", &json!("1"), &json!(["x"]))
+                );
+                assert_eq!(f.server.methods().len(), 1);
+                assert!(f.player().calls.borrow().is_empty());
+                assert_eq!(*f.events.borrow(), [Event::Song]);
+                assert_eq!(f.app.failure(), None);
+                let tokens: Vec<_> = f.app.history().into_iter().map(|song| song.token).collect();
+                assert_eq!(tokens, ["a"]);
+                assert_eq!(f.saved_ratings(), [("a".to_string(), 0)]);
+
+                // No ad is resumed on the next launch.
+                f.app.save_now_playing(3.0);
+                assert_eq!(settings::load_now_playing(&f.app.now_playing_path), None);
+            });
+        }
     }
 
     // play again
