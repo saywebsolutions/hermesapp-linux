@@ -739,6 +739,20 @@ impl<T: Transport> Pandora<T> {
             .map(drop)
     }
 
+    /// Bookmark the song in the user's Pandora account.
+    pub async fn bookmark_song(&self, track_token: &str) -> Result<()> {
+        self.call("bookmark.addSongBookmark", json!({ "trackToken": track_token }))
+            .await
+            .map(drop)
+    }
+
+    /// Bookmark the song's artist in the user's Pandora account.
+    pub async fn bookmark_artist(&self, track_token: &str) -> Result<()> {
+        self.call("bookmark.addArtistBookmark", json!({ "trackToken": track_token }))
+            .await
+            .map(drop)
+    }
+
     // -- search ---------------------------------------------------------------------------------
 
     /// Answers with `(label, music token)` pairs, artists first.
