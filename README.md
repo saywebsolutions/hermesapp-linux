@@ -55,6 +55,10 @@ libadwaita 1.7; older versions are untested.
 - Edit a station's seeds and remove its liked/disliked songs, sorted by name or date
 - Play, pause, skip, like, dislike, "tired of this song" (with Undo for
   5 seconds before Pandora is told), volume
+- Play Again: the current song from the start (in the More menu), or the
+  previous song once more, after which the station carries on (in its
+  history row's menu). A song whose stream link has run out (after an
+  hour) cannot be played again; Hermes says so
 - Stop or quit after the current song, in the More menu; choosing it again,
   or skipping the song, takes it back
 - History of the last 20 songs, with ratings and links to Pandora
@@ -150,7 +154,9 @@ Changed:
   temporary folder.
   The decisions of the player and the session (when to retry, skip or give
   up; what a rating does; the history; volume steps, mute and moving between
-  stations; what follows the end of a song; skipping songs heard recently; what the song notification says; pausing on screen lock;
+  stations; what follows the end of a song; skipping songs heard recently; what Play
+  Again plays (the current song, the previous one, one whose link has run
+  out, nothing); what the song notification says; pausing on screen lock;
   when to block suspend while playing and when to release it;
   checking the proxy settings; what the D-Bus scripting methods answer;
   what a station export file holds) are
@@ -161,7 +167,8 @@ Changed:
   song), signing in and out, ratings, tired and its undo (what is sent
   to Pandora and when: no undo, undo, a second tired while the first waits,
   quitting while one waits), bookmarking a song or its artist, stop or
-  quit after the current song, skipping songs heard recently, the
+  quit after the current song, skipping songs heard recently, Play Again
+  (what the player is told for the current, previous and run-out song), the
   station actions, switching
   station by script, failures and retry (the automatic retry only as far as
   whether it is pending), the history, the stations last played and the volume.
@@ -172,7 +179,9 @@ Changed:
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
   items and the clipboard, the Bookmark Song and Bookmark Artist menu
-  items, and the station editor's Export button and its file dialog have
+  items, the Play Again menu items and the replay in GStreamer itself
+  (starting a song again, then going on with the queue), and the station
+  editor's Export button and its file dialog have
   no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
@@ -184,7 +193,7 @@ Changed:
   off, resuming the saved song and its position (or falling back to a new
   song when its stream has expired), recovery from errors, the D-Bus
   scripting interface on a real bus, Always on Top (on X11, and its
-  absence on Wayland), Stop or Quit After This Song, bookmarks, and the Skip Songs Heard Recently switch in Preferences. LRCLIB itself has never been called. No traffic has
+  absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, and the Skip Songs Heard Recently switch in Preferences. LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -242,7 +251,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 
 ### Requested upstream, never built
 
-- [ ] Replay the current or previous song (#295, #318, PR 325)
+- [x] Replay the current or previous song (#295, #318, PR 325)
 - [ ] Station modes ("tuning": crowd faves, deep cuts, ...) (#359)
 - [ ] Choose which stations Shuffle draws from (#101, #201)
 - [x] Stop or quit after the current song (#338)

@@ -101,6 +101,54 @@ fn choose(current: Option<After>, chosen: After) -> Option<After> {
     if current == Some(chosen) { None } else { Some(chosen) }
 }
 
+/// How long after a song started its stream link is taken to still work. Pandora's links run
+/// out; when exactly was not measured, and one hour is a guess on the safe side.
+const LINK_SECONDS: f64 = 3600.0;
+
+/// Which song to play again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Again {
+    Current,
+    Previous,
+}
+
+/// What Play Again does.
+#[derive(Debug, PartialEq)]
+enum Replay {
+    /// Start the current song again from the beginning.
+    Restart(Song),
+    /// Play this earlier song now.
+    Earlier(Song),
+    /// Its stream link has run out.
+    Expired,
+    Nothing,
+}
+
+/// The newest history song that is not `current`: while a song plays, it is first in `history`.
+fn previous<'a>(current: Option<&Song>, history: &'a [Song]) -> Option<&'a Song> {
+    history
+        .iter()
+        .find(|song| current.is_none_or(|current| current.token != song.token))
+}
+
+/// What Play Again on `chosen` does at `now` (seconds since 1970), with the stream `quality`.
+fn replay(current: Option<&Song>, history: &[Song], chosen: Again, quality: &str, now: i64) -> Replay {
+    let song = match chosen {
+        Again::Current => current,
+        Again::Previous => previous(current, history),
+    };
+    let Some(song) = song.cloned() else {
+        return Replay::Nothing;
+    };
+    if song.url(quality).is_empty() || now as f64 - song.play_date > LINK_SECONDS {
+        Replay::Expired
+    } else if chosen == Again::Current {
+        Replay::Restart(song)
+    } else {
+        Replay::Earlier(song)
+    }
+}
+
 /// What happens to the last station when Hermes opens.
 #[derive(Debug, PartialEq)]
 enum Launch {
@@ -205,8 +253,9 @@ pub struct App<P: Playback = Player, T: Transport = Http> {
     after: Cell<Option<After>>,
     /// Songs skipped in a row as heard recently; see [`skip_heard`].
     skipped: Cell<u32>,
-    /// The song the player tells of next is the one resumed on launch, which is never skipped.
-    resuming: Cell<bool>,
+    /// The song the player tells of next was chosen (resumed on launch, or played again), so it is
+    /// never skipped.
+    chosen: Cell<bool>,
     listeners: RefCell<Vec<Rc<dyn Fn(&Event)>>>,
 }
 
@@ -261,7 +310,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
             started: Cell::default(),
             after: Cell::default(),
             skipped: Cell::default(),
-            resuming: Cell::default(),
+            chosen: Cell::default(),
             listeners: RefCell::default(),
         });
         let weak = Rc::downgrade(&app);
@@ -453,7 +502,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                                 play,
                             } => {
                                 app.cancel_retry();
-                                app.resuming.set(true);
+                                app.chosen.set(true);
                                 app.player.resume(station.clone(), *song, position, play);
                                 if play {
                                     app.played(&station);
@@ -598,6 +647,32 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         }
     }
 
+    /// The song Play Again on the previous song would play, if any.
+    pub fn previous(&self) -> Option<Song> {
+        previous(self.player.song().as_ref(), &self.history.borrow()).cloned()
+    }
+
+    /// Plays the current song from the start, or the previous one now; the queue stays as it is.
+    pub fn play_again(self: &Rc<Self>, chosen: Again) {
+        let current = self.player.song();
+        let quality = self.settings.get().quality;
+        let replay = replay(
+            current.as_ref(),
+            &self.history.borrow(),
+            chosen,
+            &quality,
+            system_clock(),
+        );
+        match replay {
+            Replay::Restart(song) | Replay::Earlier(song) => {
+                self.chosen.set(true);
+                self.player.play_song(song);
+            }
+            Replay::Expired => self.toast("This song can no longer be played."),
+            Replay::Nothing => {}
+        }
+    }
+
     /// Stop or quit when this song ends; choosing the same again takes it back.
     pub fn choose_after(&self, chosen: After) {
         self.set_after(choose(self.after.get(), chosen));
@@ -730,7 +805,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                 if let Some(song) = self.player.song() {
                     let on = self.settings.get().skip_recent;
                     let skipped = self.skipped.get();
-                    if !self.resuming.replace(false) && skip_heard(on, &song, &self.history.borrow(), skipped) {
+                    if !self.chosen.replace(false) && skip_heard(on, &song, &self.history.borrow(), skipped) {
                         self.skipped.set(skipped + 1);
                         self.player.next();
                         return;
@@ -927,6 +1002,86 @@ mod tests {
         assert!(!skip_heard(true, &heard, &history, SKIPS_IN_A_ROW));
     }
 
+    const NOW: i64 = 1_000_000;
+
+    /// A song with a stream in high quality, started `ago` seconds before [`NOW`].
+    fn started(token: &str, ago: f64) -> Song {
+        Song {
+            high_url: "https://example.com/s".to_string(),
+            play_date: NOW as f64 - ago,
+            ..song(token)
+        }
+    }
+
+    #[test]
+    fn play_again_restarts_the_current_song() {
+        let current = started("c", 60.0);
+        let history = [current.clone(), started("p", 300.0)];
+        let again = replay(Some(&current), &history, Again::Current, "high", NOW);
+        assert_eq!(again, Replay::Restart(current.clone()));
+        // Also before the current song is in the history.
+        assert_eq!(
+            replay(Some(&current), &[], Again::Current, "high", NOW),
+            Replay::Restart(current)
+        );
+    }
+
+    #[test]
+    fn play_again_plays_the_newest_song_before_the_current_one() {
+        let current = started("c", 60.0);
+        let history = [current.clone(), started("p", 300.0), started("q", 600.0)];
+        let again = replay(Some(&current), &history, Again::Previous, "high", NOW);
+        assert_eq!(again, Replay::Earlier(started("p", 300.0)));
+        // With no song playing, the newest one is the previous.
+        let again = replay(None, &history[1..], Again::Previous, "high", NOW);
+        assert_eq!(again, Replay::Earlier(started("p", 300.0)));
+    }
+
+    #[test]
+    fn play_again_refuses_a_song_whose_link_has_run_out() {
+        let old = started("p", LINK_SECONDS + 1.0);
+        let current = started("c", 60.0);
+        let history = [current.clone(), old.clone()];
+        assert_eq!(
+            replay(Some(&current), &history, Again::Previous, "high", NOW),
+            Replay::Expired
+        );
+        assert_eq!(replay(Some(&old), &[], Again::Current, "high", NOW), Replay::Expired);
+        // Right at the limit it still plays.
+        let last = started("p", LINK_SECONDS);
+        assert_eq!(
+            replay(Some(&last), &[], Again::Current, "high", NOW),
+            Replay::Restart(last)
+        );
+        // No link at the chosen quality.
+        let silent = Song {
+            high_url: String::new(),
+            ..started("p", 60.0)
+        };
+        assert_eq!(replay(Some(&silent), &[], Again::Current, "high", NOW), Replay::Expired);
+    }
+
+    #[test]
+    fn play_again_with_nothing_to_replay_does_nothing() {
+        let current = started("c", 60.0);
+        assert_eq!(replay(None, &[], Again::Current, "high", NOW), Replay::Nothing);
+        assert_eq!(
+            replay(None, std::slice::from_ref(&current), Again::Current, "high", NOW),
+            Replay::Nothing
+        );
+        assert_eq!(
+            replay(
+                Some(&current),
+                std::slice::from_ref(&current),
+                Again::Previous,
+                "high",
+                NOW
+            ),
+            Replay::Nothing
+        );
+        assert_eq!(replay(None, &[], Again::Previous, "high", NOW), Replay::Nothing);
+    }
+
     #[test]
     fn history_has_the_newest_song_first_and_each_song_once() {
         let mut history = vec![song("a"), song("b")];
@@ -959,6 +1114,8 @@ mod tests {
         Play,
         Pause,
         Next,
+        /// A song token.
+        PlaySong(String),
         ClearQueue,
         Stop,
         SetRating(String, i64),
@@ -1014,6 +1171,10 @@ mod tests {
         }
         fn next(self: &Rc<Self>) {
             self.call(Call::Next);
+        }
+        fn play_song(self: &Rc<Self>, song: Song) {
+            self.call(Call::PlaySong(song.token.clone()));
+            self.sing(song);
         }
         fn clear_queue(&self) {
             self.call(Call::ClearQueue);
@@ -2019,6 +2180,63 @@ mod tests {
             assert!(f.emitted(Event::Volume));
             f.app.set_volume(-1.0);
             assert_eq!(f.app.settings.get().volume, 0.0);
+        });
+    }
+
+    // play again
+
+    /// A song with a stream in high quality that started just now.
+    fn fresh(token: &str) -> Song {
+        Song {
+            high_url: "https://example.com/s".to_string(),
+            play_date: system_clock() as f64,
+            ..song(token)
+        }
+    }
+
+    #[test]
+    fn play_again_plays_the_current_or_previous_song_unskipped() {
+        for (chosen, token, history) in [(Again::Current, "b", ["b", "a"]), (Again::Previous, "a", ["a", "b"])] {
+            launched("play-again", "1", true, None, |f| {
+                f.player().sing(fresh("a"));
+                f.player().sing(fresh("b"));
+                // Every song here has the same title and artist: each is heard recently.
+                f.app.settings.update(|values| values.skip_recent = true);
+                f.forget();
+                f.app.play_again(chosen);
+                assert_eq!(*f.player().calls.borrow(), [Call::PlaySong(token.to_string())]);
+                let tokens: Vec<_> = f.app.history().into_iter().map(|song| song.token).collect();
+                assert_eq!(tokens, history, "{chosen:?}");
+                assert!(f.toasts().is_empty());
+                // Only that song: the next one heard recently is skipped.
+                f.forget();
+                f.player().sing(fresh("c"));
+                assert_eq!(*f.player().calls.borrow(), [Call::Next]);
+            });
+        }
+    }
+
+    #[test]
+    fn play_again_on_a_song_whose_link_has_run_out_says_so_and_carries_on() {
+        launched("play-again-expired", "1", true, None, |f| {
+            f.player().sing(song("a"));
+            f.player().sing(fresh("b"));
+            f.forget();
+            f.app.play_again(Again::Previous);
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.toasts(), ["This song can no longer be played."]);
+            assert_eq!(f.app.previous().map(|song| song.token).as_deref(), Some("a"));
+        });
+    }
+
+    #[test]
+    fn play_again_with_no_song_does_nothing() {
+        launched("play-again-nothing", "", true, None, |f| {
+            f.forget();
+            f.app.play_again(Again::Current);
+            f.app.play_again(Again::Previous);
+            assert!(f.player().calls.borrow().is_empty());
+            assert!(f.events.borrow().is_empty());
         });
     }
 

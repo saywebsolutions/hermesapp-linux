@@ -7,7 +7,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use crate::app::{App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
+use crate::app::{Again, App, Bookmark, Event, Screen, TIRED_UNDO_SECONDS};
 use crate::lyrics::Fetch;
 use crate::net::Http;
 use crate::pandora::{Song, Station, sort_stations};
@@ -229,6 +229,7 @@ impl Window {
 
         let more_menu = gio::Menu::new();
         let section = gio::Menu::new();
+        section.append(Some("Play Again"), Some("win.play-again"));
         section.append(Some("Tired of This Song"), Some("app.tired"));
         section.append(Some("Bookmark Song"), Some("win.bookmark-song"));
         section.append(Some("Bookmark Artist"), Some("win.bookmark-artist"));
@@ -550,6 +551,9 @@ impl Window {
             Some(glib::VariantTy::INT32),
             history(Box::new(|this, song| this.copy_link(&song))),
         );
+        for (name, chosen) in [("play-again", Again::Current), ("play-again-previous", Again::Previous)] {
+            add(name, None, Box::new(move |this, _| this.app.play_again(chosen)));
+        }
         add(
             "copy-link",
             None,
@@ -942,6 +946,7 @@ impl Window {
 
     fn refresh_history(&self) {
         self.history.remove_all();
+        let previous = self.app.previous().map(|song| song.token);
         for (index, song) in self.app.history().iter().enumerate() {
             let row = adw::ActionRow::builder()
                 .use_markup(false)
@@ -960,6 +965,9 @@ impl Window {
             }
             let menu = gio::Menu::new();
             let section = gio::Menu::new();
+            if previous.as_ref() == Some(&song.token) {
+                section.append(Some("Play Again"), Some("win.play-again-previous"));
+            }
             let index = (index as i32).to_variant();
             section.append_item(&menu_item(
                 if song.rating > 0 { "Remove Like" } else { "Like" },

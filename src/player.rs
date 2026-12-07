@@ -64,6 +64,8 @@ pub trait Playback {
     fn pause(&self);
     /// Skip to the next song, fetching more from Pandora as needed.
     fn next(self: &Rc<Self>);
+    /// Play `song` now from its start; the queued songs stay and follow it.
+    fn play_song(self: &Rc<Self>, song: Song);
     /// Drop queued songs, e.g. after a dislike: they are probably related to the disliked one.
     fn clear_queue(&self);
     fn stop(self: &Rc<Self>);
@@ -424,24 +426,31 @@ impl Playback for Player {
         if self.station().is_none() {
             return;
         }
+        let next = self.state.borrow_mut().queue.pop_front();
+        if let Some(song) = next {
+            return self.play_song(song);
+        }
         self.halt();
-        let next = {
+        {
             let mut state = self.state.borrow_mut();
             state.playing = true;
             state.loading = true;
-            state.queue.pop_front()
-        };
-        match next {
-            None => {
-                self.set_song(None);
-                self.fetch();
-            }
-            Some(song) => {
-                self.state.borrow_mut().tries = 0;
-                self.set_song(Some(song));
-                self.start();
-            }
         }
+        self.set_song(None);
+        self.fetch();
+        self.emit(Event::State);
+    }
+
+    fn play_song(self: &Rc<Self>, song: Song) {
+        self.halt();
+        {
+            let mut state = self.state.borrow_mut();
+            state.playing = true;
+            state.loading = true;
+            state.tries = 0;
+        }
+        self.set_song(Some(song));
+        self.start();
         self.emit(Event::State);
     }
 
