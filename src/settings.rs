@@ -32,6 +32,8 @@ pub struct Values {
     pub pause_on_lock: bool,
     /// Block suspend while music plays; the screen may still switch off.
     pub keep_awake: bool,
+    /// Skip a song heard among the last few in the history.
+    pub skip_recent: bool,
     /// One of [`PROXY_KINDS`]; "none" uses the system proxy configuration.
     pub proxy_kind: String,
     pub proxy_host: String,
@@ -54,6 +56,7 @@ impl Default for Values {
             play_on_launch: true,
             pause_on_lock: false,
             keep_awake: false,
+            skip_recent: false,
             proxy_kind: "none".to_string(),
             proxy_host: String::new(),
             proxy_port: None,
@@ -82,6 +85,7 @@ impl Values {
         values.play_on_launch = saved["play_on_launch"].as_bool().unwrap_or(values.play_on_launch);
         values.pause_on_lock = saved["pause_on_lock"].as_bool().unwrap_or(values.pause_on_lock);
         values.keep_awake = saved["keep_awake"].as_bool().unwrap_or(values.keep_awake);
+        values.skip_recent = saved["skip_recent"].as_bool().unwrap_or(values.skip_recent);
         text("proxy_kind", &mut values.proxy_kind);
         text("proxy_host", &mut values.proxy_host);
         values.proxy_port = saved["proxy_port"]
@@ -317,6 +321,7 @@ pub(crate) mod tests {
             play_on_launch: true,
             pause_on_lock: false,
             keep_awake: false,
+            skip_recent: false,
             proxy_kind: "none".into(),
             proxy_host: String::new(),
             proxy_port: None,
@@ -330,7 +335,7 @@ pub(crate) mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         let written = PYTHON_CONFIG.replace(
             "\"4242\"\n}",
-            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"keep_awake\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false,\n  \"always_on_top\": false\n}",
+            "\"7\",\n  \"play_on_launch\": true,\n  \"pause_on_lock\": false,\n  \"keep_awake\": false,\n  \"skip_recent\": false,\n  \"proxy_kind\": \"none\",\n  \"proxy_host\": \"\",\n  \"proxy_port\": null,\n  \"proxy_audio\": false,\n  \"always_on_top\": false\n}",
         );
         assert_eq!(saved, written);
         assert!(!dir.0.join("hermes/config.json.tmp").exists());
@@ -358,7 +363,7 @@ pub(crate) mod tests {
             Settings::load(path.clone()).get()
         };
         let values = read(
-            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "keep_awake": 1, "future": true,
+            r#"{"username": 5, "quality": "low", "notify": "yes", "volume": 1, "play_on_launch": "no", "pause_on_lock": 1, "keep_awake": 1, "skip_recent": "yes", "future": true,
                 "proxy_kind": 1, "proxy_host": ["h"], "proxy_port": "8080", "proxy_audio": "on", "always_on_top": "yes"}"#,
         );
         let expected = Values {
@@ -396,6 +401,15 @@ pub(crate) mod tests {
         let path = dir.0.join("config.json");
         Settings::load(path.clone()).update(|values| values.keep_awake = true);
         assert!(Settings::load(path).get().keep_awake);
+    }
+
+    #[test]
+    fn skip_recent_is_off_by_default_and_remembered() {
+        assert!(!Values::default().skip_recent);
+        let dir = Dir::new("skip-recent");
+        let path = dir.0.join("config.json");
+        Settings::load(path.clone()).update(|values| values.skip_recent = true);
+        assert!(Settings::load(path).get().skip_recent);
     }
 
     #[test]
