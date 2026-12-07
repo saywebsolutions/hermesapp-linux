@@ -204,6 +204,8 @@ pub enum Event {
     Screen,
     /// The station list changed.
     Stations,
+    /// The saved accounts, or the one in use, changed.
+    Accounts,
     /// Another song, or none.
     Song,
     /// Playing, paused or loading changed, or Keep awake was switched in Preferences.
@@ -276,7 +278,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         let credentials = {
             let (settings, password) = (settings.clone(), password.clone());
             move || {
-                let username = settings.get().username;
+                let username = settings.get().account;
                 password
                     .borrow()
                     .clone()
@@ -373,7 +375,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
 
     /// Signs in with the saved password, or shows the sign-in form.
     pub fn start(self: &Rc<Self>) {
-        let username = self.settings.get().username;
+        let username = self.settings.get().account;
         let known = self.password.borrow().clone();
         let password = known.or_else(|| {
             Some(&username)
@@ -383,6 +385,12 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         let Some(password) = password else {
             return self.show_login(None);
         };
+        self.log_in(username, password);
+    }
+
+    /// Signs in as the account in use with `password`, then loads the stations; refused, shows
+    /// the form with the reason.
+    fn log_in(self: &Rc<Self>, username: String, password: String) {
         self.password.replace(Some(password.clone()));
         self.show(Screen::Loading);
         self.spawn(|app| async move {
@@ -402,7 +410,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         self.spawn(|app| async move {
             match app.pandora.login(&username, &password).await {
                 Ok(()) => {
-                    app.settings.update(|values| values.username = username.clone());
+                    app.change_accounts(|values| values.add_account(&username));
                     app.password.replace(Some(password.clone()));
                     if !app.keyring.save(&username, &password) {
                         app.toast("No keyring available: the password was not saved.");
@@ -414,14 +422,62 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
         });
     }
 
+    /// Forgets the account in use.
     pub fn sign_out(self: &Rc<Self>) {
-        self.player.stop();
-        self.keyring.clear(&self.settings.get().username);
-        self.password.replace(None);
-        self.pandora.logout();
-        self.started.set(false);
-        self.emit(Event::Stations);
+        self.forget_account(&self.settings.get().account);
+    }
+
+    /// Signs in as the saved account `username` and plays its last station. Without its password
+    /// in the keyring, or refused, shows the form with the reason.
+    pub fn switch_account(self: &Rc<Self>, username: &str) {
+        let values = self.settings.get();
+        if !values.has_account(username) || values.account == username && self.pandora.authenticated() {
+            return;
+        }
+        self.leave();
+        self.change_accounts(|values| values.account = username.to_string());
+        match self.keyring.load(username) {
+            Some(password) => self.log_in(username.to_string(), password),
+            None => self.show_login(Some(format!("The password for {username} is not in the keyring."))),
+        }
+    }
+
+    /// Signs out to show an empty sign-in form; every account stays saved.
+    pub fn add_account(self: &Rc<Self>) {
+        self.leave();
+        self.change_accounts(|values| values.account.clear());
         self.show_login(None);
+    }
+
+    /// Takes `username` off the list and its password out of the keyring. If it is in use, signs
+    /// out and shows the sign-in form; otherwise playback goes on.
+    pub fn forget_account(self: &Rc<Self>, username: &str) {
+        self.keyring.clear(username);
+        let in_use = self.settings.get().account == username;
+        self.change_accounts(|values| values.forget_account(username));
+        if in_use {
+            self.leave();
+            self.show_login(None);
+        }
+    }
+
+    /// Changes the saved accounts, and tells the views.
+    fn change_accounts(&self, change: impl FnOnce(&mut settings::Values)) {
+        self.settings.update(change);
+        self.emit(Event::Accounts);
+    }
+
+    /// Stops playing and signs out of Pandora, so that another account can sign in. The song saved
+    /// for the next launch goes: it belongs to the account that played it.
+    fn leave(&self) {
+        self.player.stop();
+        self.pandora.logout();
+        self.password.replace(None);
+        self.started.set(false);
+        if let Err(error) = settings::save_now_playing(&self.now_playing_path, None) {
+            eprintln!("hermes: cannot save the song playing: {error}");
+        }
+        self.emit(Event::Stations);
     }
 
     // -- errors ---------------------------------------------------------------------------------
@@ -490,7 +546,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                     // it was asked for.
                     if !app.started.replace(true) {
                         let values = app.settings.get();
-                        let last = app.pandora.station_for_id(&values.last_station);
+                        let last = app.pandora.station_for_id(values.last_station());
                         let saved = settings::load_now_playing(&app.now_playing_path);
                         match launch(last, values.play_on_launch, saved, &values.quality) {
                             Launch::Play(station) => app.play(station),
@@ -521,7 +577,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
     pub fn play(self: &Rc<Self>, station: Station) {
         self.cancel_retry();
         self.settings
-            .update(|values| values.last_station = station.station_id.clone());
+            .update(|values| values.set_last_station(&station.station_id));
         self.player.set_station(Some(station.clone()), true);
         self.player.play(); // same station again: just make sure it plays
         self.played(&station);
@@ -579,7 +635,7 @@ impl<P: Playback + 'static, T: Transport + 'static> App<P, T> {
                         .is_some_and(|playing| playing.token == station.token)
                     {
                         app.player.stop();
-                        app.settings.update(|values| values.last_station.clear());
+                        app.settings.update(|values| values.set_last_station(""));
                     }
                     app.emit(Event::Stations);
                     app.emit(Event::Screen);
@@ -1357,6 +1413,22 @@ mod tests {
             self.events.borrow().iter().filter_map(toast).collect()
         }
 
+        /// The usernames signed in with, in order.
+        fn signed_in_as(&self) -> Vec<String> {
+            let calls = self.server.calls.borrow();
+            let logins = calls.iter().filter(|(method, _)| method == "auth.userLogin");
+            logins
+                .map(|(_, sent)| sent["username"].as_str().unwrap().to_string())
+                .collect()
+        }
+
+        /// The usernames of the saved accounts, and the one in use.
+        fn accounts(&self) -> (Vec<String>, String) {
+            let values = self.app.settings.get();
+            let names = values.accounts.into_iter().map(|account| account.username);
+            (names.collect(), values.account)
+        }
+
         /// The ratings of the history songs, newest first, as saved.
         fn saved_ratings(&self) -> Vec<(String, i64)> {
             let history = settings::load_history(&self.history_path);
@@ -1424,8 +1496,8 @@ mod tests {
         test: impl FnOnce(&Fixture),
     ) {
         let values = |values: &mut settings::Values| {
-            values.username = USERNAME.to_string();
-            values.last_station = last_station.to_string();
+            values.add_account(USERNAME);
+            values.set_last_station(last_station);
             values.play_on_launch = play_on_launch;
             values.quality = "high".to_string();
         };
@@ -1595,7 +1667,7 @@ mod tests {
     #[test]
     fn without_a_username_or_a_saved_password_start_asks_for_them() {
         let no_username = |_: &mut settings::Values| {};
-        let username = |values: &mut settings::Values| values.username = USERNAME.to_string();
+        let username = |values: &mut settings::Values| values.add_account(USERNAME);
         opened("no-username", FakeKeyring::with_password(), no_username, |f| {
             f.app.start();
             f.settle();
@@ -1621,7 +1693,7 @@ mod tests {
             |f| {
                 f.app.sign_in(USERNAME.to_string(), "secret".to_string());
                 f.settle();
-                assert_eq!(f.app.settings.get().username, USERNAME);
+                assert_eq!(f.app.settings.get().account, USERNAME);
                 assert_eq!(f.keyring.password(USERNAME).as_deref(), Some("secret"));
                 assert_eq!(f.app.pandora.stations().len(), 3);
                 assert!(f.emitted(Event::Stations));
@@ -1661,7 +1733,7 @@ mod tests {
                 f.app.sign_in(USERNAME.to_string(), "secret".to_string());
                 f.settle();
                 assert_eq!(f.app.screen(), Screen::Login(Some("Invalid password".to_string())));
-                assert_eq!(f.app.settings.get().username, "");
+                assert_eq!(f.app.settings.get().account, "");
                 assert_eq!(f.keyring.password(USERNAME), None);
             },
         );
@@ -1678,15 +1750,231 @@ mod tests {
             assert!(f.emitted(Event::Stations));
             assert_eq!(f.app.screen(), Screen::Login(None));
 
-            // Signing in again is a new start: the last station plays again.
+            // The account was forgotten with its last station: signing in again adds it anew.
             f.forget();
             f.app.sign_in(USERNAME.to_string(), "secret".to_string());
             f.settle();
+            assert!(f.player().calls.borrow().is_empty());
+            assert_eq!(f.app.settings.get().last_station(), "");
+            assert_eq!(f.app.screen(), Screen::Main);
+        });
+    }
+
+    // accounts
+
+    const OTHER: &str = "other@example.com";
+
+    /// Signed in as [`USERNAME`] and playing its last station 1, with [`OTHER`] saved too: its
+    /// last station is `other_station`, and its password is in the keyring if `other_password`.
+    /// Runs `test` with everything so far forgotten.
+    fn two_accounts(name: &str, other_station: &str, other_password: bool, test: impl FnOnce(&Fixture)) {
+        let keyring = FakeKeyring::with_password();
+        if other_password {
+            keyring.save(OTHER, "secret");
+        }
+        let values = |values: &mut settings::Values| {
+            values.add_account(OTHER);
+            values.set_last_station(other_station);
+            values.add_account(USERNAME);
+            values.set_last_station("1");
+            values.quality = "high".to_string();
+        };
+        opened(name, keyring, values, |f| {
+            f.app.start();
+            f.settle();
+            assert_eq!(f.app.screen(), Screen::Main);
+            f.forget();
+            test(f);
+        });
+    }
+
+    /// Both accounts are listed and their passwords kept.
+    fn both_kept(f: &Fixture, in_use: &str) {
+        assert_eq!(
+            f.accounts(),
+            (vec![OTHER.to_string(), USERNAME.to_string()], in_use.to_string())
+        );
+        assert_eq!(f.keyring.password(USERNAME).as_deref(), Some("secret"));
+        assert_eq!(f.keyring.password(OTHER).as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn signing_in_adds_the_account_once_and_writes_no_password() {
+        opened(
+            "accounts-add",
+            FakeKeyring::default(),
+            |_| {},
+            |f| {
+                f.app.sign_in(USERNAME.to_string(), "secret".to_string());
+                f.settle();
+                assert!(f.emitted(Event::Accounts));
+                f.app.play(station("2"));
+                f.app.add_account();
+                f.app.sign_in(OTHER.to_string(), "secret".to_string());
+                f.settle();
+                f.app.add_account();
+                f.app.sign_in(USERNAME.to_string(), "secret".to_string());
+                f.settle();
+                assert_eq!(
+                    f.accounts(),
+                    (vec![USERNAME.to_string(), OTHER.to_string()], USERNAME.to_string())
+                );
+                assert_eq!(f.keyring.password(OTHER).as_deref(), Some("secret"));
+                // No file holds the password.
+                let dir = f.history_path.parent().unwrap();
+                for file in std::fs::read_dir(dir).unwrap() {
+                    let path = file.unwrap().path();
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(!text.contains("secret"), "{}", path.display());
+                }
+                let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
+                assert!(config.contains(OTHER));
+            },
+        );
+    }
+
+    #[test]
+    fn switching_account_plays_its_last_station_not_the_saved_song() {
+        two_accounts("accounts-switch", "2", true, |f| {
+            settings::save_now_playing(&f.app.now_playing_path, Some(&saved("2"))).unwrap();
+            f.app.switch_account(OTHER);
+            assert!(!f.app.pandora.authenticated()); // signed out before signing in
+            f.settle();
+            assert_eq!(f.signed_in_as(), [OTHER]);
             assert_eq!(
                 *f.player().calls.borrow(),
-                [Call::SetStation(Some("1".to_string()), true), Call::Play]
+                [Call::Stop, Call::SetStation(Some("2".to_string()), true), Call::Play]
             );
+            assert_eq!(settings::load_now_playing(&f.app.now_playing_path), None);
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert!(f.emitted(Event::Accounts));
+            both_kept(f, OTHER);
+
+            // Playing a station changes this account's last station only.
+            f.app.play(station("3"));
+            let last: Vec<_> = f
+                .app
+                .settings
+                .get()
+                .accounts
+                .into_iter()
+                .map(|a| a.last_station)
+                .collect();
+            assert_eq!(last, ["3", "1"]);
         });
+    }
+
+    #[test]
+    fn switching_to_an_account_without_a_last_station_shows_the_stations() {
+        two_accounts("accounts-switch-none", "", true, |f| {
+            f.app.switch_account(OTHER);
+            f.settle();
+            assert_eq!(f.signed_in_as(), [OTHER]);
+            assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert_eq!(f.app.pandora.stations().len(), 3);
+        });
+    }
+
+    #[test]
+    fn switching_to_the_account_in_use_or_an_unknown_one_does_nothing() {
+        two_accounts("accounts-switch-same", "2", true, |f| {
+            for name in [USERNAME, "nobody@example.com"] {
+                f.app.switch_account(name);
+                f.settle();
+                assert!(f.server.calls.borrow().is_empty(), "{name}");
+                assert!(f.player().calls.borrow().is_empty(), "{name}");
+                assert!(f.events.borrow().is_empty(), "{name}");
+                both_kept(f, USERNAME);
+            }
+        });
+    }
+
+    #[test]
+    fn switching_to_an_account_without_its_password_asks_for_it() {
+        two_accounts("accounts-switch-no-password", "2", false, |f| {
+            f.app.switch_account(OTHER);
+            f.settle();
+            let reason = format!("The password for {OTHER} is not in the keyring.");
+            assert_eq!(f.app.screen(), Screen::Login(Some(reason)));
+            assert!(f.server.calls.borrow().is_empty());
+            assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
+            assert!(!f.app.pandora.authenticated());
+            assert!(f.app.pandora.stations().is_empty());
+            assert!(f.emitted(Event::Stations));
+            assert_eq!(
+                f.accounts(),
+                (vec![OTHER.to_string(), USERNAME.to_string()], OTHER.to_string())
+            );
+            assert_eq!(f.keyring.password(USERNAME).as_deref(), Some("secret"));
+            // The password of the account before is not used for this one.
+            f.app.start();
+            f.settle();
+            assert_eq!(f.app.screen(), Screen::Login(None));
+            assert!(f.server.calls.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_refused_switch_shows_the_form_with_the_reason() {
+        two_accounts("accounts-switch-refused", "2", true, |f| {
+            f.server.fail("auth.userLogin", INVALID_PASSWORD);
+            f.app.switch_account(OTHER);
+            f.settle();
+            assert_eq!(f.app.screen(), Screen::Login(Some("Invalid password".to_string())));
+            both_kept(f, OTHER);
+            // Asked again, it tries again.
+            f.forget();
+            f.app.switch_account(OTHER);
+            f.settle();
+            assert_eq!(f.signed_in_as(), [OTHER]);
+            assert_eq!(f.app.screen(), Screen::Main);
+        });
+    }
+
+    #[test]
+    fn adding_an_account_shows_an_empty_form_and_keeps_every_account() {
+        two_accounts("accounts-add-form", "2", true, |f| {
+            f.app.add_account();
+            assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
+            assert!(!f.app.pandora.authenticated());
+            assert_eq!(f.app.screen(), Screen::Login(None));
+            assert!(f.emitted(Event::Accounts));
+            both_kept(f, "");
+        });
+    }
+
+    #[test]
+    fn forgetting_another_account_leaves_playback_alone() {
+        two_accounts("accounts-forget-other", "2", true, |f| {
+            f.app.forget_account(OTHER);
+            assert_eq!(f.accounts(), (vec![USERNAME.to_string()], USERNAME.to_string()));
+            assert_eq!(f.keyring.password(OTHER), None);
+            assert_eq!(f.keyring.password(USERNAME).as_deref(), Some("secret"));
+            assert!(f.player().calls.borrow().is_empty());
+            assert!(f.app.pandora.authenticated());
+            assert_eq!(f.app.screen(), Screen::Main);
+            assert!(f.emitted(Event::Accounts));
+        });
+    }
+
+    #[test]
+    fn forgetting_the_account_in_use_or_signing_out_shows_the_form() {
+        for sign_out in [false, true] {
+            two_accounts("accounts-forget-in-use", "2", true, |f| {
+                if sign_out {
+                    f.app.sign_out();
+                } else {
+                    f.app.forget_account(USERNAME);
+                }
+                assert_eq!(f.accounts(), (vec![OTHER.to_string()], String::new()));
+                assert_eq!(f.keyring.password(USERNAME), None);
+                assert_eq!(f.keyring.password(OTHER).as_deref(), Some("secret"));
+                assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
+                assert!(!f.app.pandora.authenticated());
+                assert_eq!(f.app.screen(), Screen::Login(None));
+            });
+        }
     }
 
     // ratings
@@ -1914,7 +2202,7 @@ mod tests {
                 *f.player().calls.borrow(),
                 [Call::SetStation(Some("4".to_string()), true), Call::Play]
             );
-            assert_eq!(f.app.settings.get().last_station, "4");
+            assert_eq!(f.app.settings.get().last_station(), "4");
             assert!(f.emitted(Event::Stations));
         });
     }
@@ -1999,7 +2287,7 @@ mod tests {
             f.settle();
             assert_eq!(f.server.last().1["stationToken"], "1");
             assert_eq!(*f.player().calls.borrow(), [Call::Stop]);
-            assert_eq!(f.app.settings.get().last_station, "");
+            assert_eq!(f.app.settings.get().last_station(), "");
             assert!(f.emitted(Event::Stations));
         });
     }
@@ -2012,7 +2300,7 @@ mod tests {
             f.settle();
             assert_eq!(f.server.last().1["stationToken"], "2");
             assert!(f.player().calls.borrow().is_empty());
-            assert_eq!(f.app.settings.get().last_station, "1");
+            assert_eq!(f.app.settings.get().last_station(), "1");
             assert!(f.emitted(Event::Stations));
         });
     }
@@ -2031,7 +2319,7 @@ mod tests {
                     f.player().station().map(|station| station.station_id),
                     Some("1".to_string())
                 );
-                assert_eq!(f.app.settings.get().last_station, "1");
+                assert_eq!(f.app.settings.get().last_station(), "1");
             });
         }
     }
@@ -2042,7 +2330,7 @@ mod tests {
             assert_eq!(f.app.switch_station("Blues"), Err("No station \"Blues\"".to_string()));
             assert!(f.player().calls.borrow().is_empty());
             assert_eq!(f.player().station(), None);
-            assert_eq!(f.app.settings.get().last_station, "");
+            assert_eq!(f.app.settings.get().last_station(), "");
         });
     }
 
@@ -2074,8 +2362,8 @@ mod tests {
     fn stations_that_failed_to_load_are_retried() {
         let _turn = retry_timer_turn();
         let username = |values: &mut settings::Values| {
-            values.username = USERNAME.to_string();
-            values.last_station = "1".to_string();
+            values.add_account(USERNAME);
+            values.set_last_station("1");
         };
         opened("load-failed", FakeKeyring::with_password(), username, |f| {
             f.server.fail("user.getStationList", 1);
@@ -2201,8 +2489,8 @@ mod tests {
     #[test]
     fn the_song_resumed_on_launch_is_never_skipped() {
         let values = |values: &mut settings::Values| {
-            values.username = USERNAME.to_string();
-            values.last_station = "1".to_string();
+            values.add_account(USERNAME);
+            values.set_last_station("1");
             values.quality = "high".to_string();
             values.skip_recent = true;
         };
