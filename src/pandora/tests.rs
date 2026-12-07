@@ -877,3 +877,87 @@ fn station_without_id_uses_token() {
     );
     assert_eq!(Station::from_api(&json!({ "stationName": "x" })), None);
 }
+
+fn exported(song: &str, artist: &str) -> Entry {
+    Entry {
+        id: "id".into(),
+        song: song.into(),
+        artist: artist.into(),
+        music_token: "R1".into(),
+        created: 100,
+    }
+}
+
+#[test]
+fn export_full_station() {
+    let info = StationInfo {
+        seeds: vec![exported("Song B", "Artist B"), exported("", "Artist A")],
+        likes: vec![exported("Liked Z", "Artist Z"), exported("Liked A", "Artist A")],
+        dislikes: vec![exported("Disliked", "Artist D")],
+    };
+    let text = export_station("My Station", &info);
+    let expected = r#"{
+  "name": "My Station",
+  "seeds": [
+    {
+      "artist": "Artist B",
+      "song": "Song B"
+    },
+    {
+      "artist": "Artist A"
+    }
+  ],
+  "likes": [
+    {
+      "artist": "Artist Z",
+      "song": "Liked Z"
+    },
+    {
+      "artist": "Artist A",
+      "song": "Liked A"
+    }
+  ],
+  "dislikes": [
+    {
+      "artist": "Artist D",
+      "song": "Disliked"
+    }
+  ]
+}"#;
+    assert_eq!(text, expected);
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["name"], "My Station");
+    assert_eq!(parsed["seeds"][0]["song"], "Song B");
+    assert_eq!(parsed["seeds"][1]["artist"], "Artist A");
+    assert!(parsed["seeds"][1].get("song").is_none());
+    assert_eq!(parsed["likes"][1]["song"], "Liked A");
+    assert_eq!(parsed["dislikes"][0]["artist"], "Artist D");
+}
+
+#[test]
+fn export_empty_station() {
+    let text = export_station("Empty", &StationInfo::default());
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        parsed,
+        json!({ "name": "Empty", "seeds": [], "likes": [], "dislikes": [] })
+    );
+}
+
+#[test]
+fn export_keeps_quotes_and_letters() {
+    let name = r#"Say "Hi" \ Sigur Rós"#;
+    let info = StationInfo {
+        seeds: vec![exported("", "坂本龍一")],
+        likes: vec![exported(r#"A "Song" \ Two"#, "Beyoncé")],
+        dislikes: vec![exported("Hoppípolla", "Sigur Rós")],
+    };
+    let text = export_station(name, &info);
+    assert!(text.contains("Beyoncé") && text.contains("坂本龍一") && !text.contains("\\u"));
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["name"], name);
+    assert_eq!(parsed["seeds"][0]["artist"], "坂本龍一");
+    assert_eq!(parsed["likes"][0]["song"], r#"A "Song" \ Two"#);
+    assert_eq!(parsed["likes"][0]["artist"], "Beyoncé");
+    assert_eq!(parsed["dislikes"][0]["song"], "Hoppípolla");
+}

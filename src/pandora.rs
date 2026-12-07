@@ -427,6 +427,40 @@ pub struct StationInfo {
     pub dislikes: Vec<Entry>,
 }
 
+/// What "Export…" writes: the station's name, seeds and ratings as JSON, in the order given.
+/// Ids, music tokens and dates are left out; an artist seed has no "song".
+pub fn export_station(name: &str, info: &StationInfo) -> String {
+    #[derive(Serialize)]
+    struct Item<'a> {
+        artist: &'a str,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        song: &'a str,
+    }
+    fn items(entries: &[Entry]) -> Vec<Item<'_>> {
+        entries
+            .iter()
+            .map(|entry| Item {
+                artist: &entry.artist,
+                song: &entry.song,
+            })
+            .collect()
+    }
+    #[derive(Serialize)]
+    struct Export<'a> {
+        name: &'a str,
+        seeds: Vec<Item<'a>>,
+        likes: Vec<Item<'a>>,
+        dislikes: Vec<Item<'a>>,
+    }
+    let export = Export {
+        name,
+        seeds: items(&info.seeds),
+        likes: items(&info.likes),
+        dislikes: items(&info.dislikes),
+    };
+    serde_json::to_string_pretty(&export).expect("text always serializes")
+}
+
 /// A category of genre stations; each station is a name and the music token that creates it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Genre {

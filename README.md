@@ -150,7 +150,8 @@ Changed:
   up; what a rating does; the history; volume steps, mute and moving between
   stations; what follows the end of a song; what the song notification says; pausing on screen lock;
   when to block suspend while playing and when to release it;
-  checking the proxy settings; what the D-Bus scripting methods answer) are
+  checking the proxy settings; what the D-Bus scripting methods answer;
+  what a station export file holds) are
   tested as functions. The lyrics lookup (the request, and the answers
   found, not found, broken and failed) is tested against a stand-in
   server. The app logic is tested with a stand-in player, keyring and
@@ -168,8 +169,9 @@ Changed:
   of the scripting interface, and the Always on Top menu item and its X11
   effect (_NET_WM_STATE_ABOVE), and the Stop and Quit After This Song menu
   items (their check marks, and quitting), the Copy Link to Song menu
-  items and the clipboard, and the Bookmark Song and Bookmark Artist menu
-  items have no automated tests.
+  items and the clipboard, the Bookmark Song and Bookmark Artist menu
+  items, and the station editor's Export button and its file dialog have
+  no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -258,7 +260,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [ ] Find the song on other services (#217, PR 248)
 - [x] Keep the computer awake while playing (#219, #331)
 - [ ] Show subscriber status (#235)
-- [ ] Export a station's seeds and ratings to a file (#346)
+- [x] Export a station's seeds and ratings to a file (#346)
 
 ### Upstream bugs to watch for here
 
