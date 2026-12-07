@@ -86,6 +86,8 @@ libadwaita 1.7; older versions are untested.
 - Always on top, in the main menu (X11 only; Wayland does not allow it)
 - Compact mode, in the main menu or Ctrl+K: a small window with only the
   album art, the song, the ratings and the play controls
+- The main menu shows the signed-in account, and whether it is a
+  subscriber or a free account, as Pandora says at sign-in
 
 Settings are in `~/.config/hermes/config.json`, history in
 `~/.local/state/hermes/history.json`, and the song playing when Hermes quit
@@ -160,7 +162,7 @@ Changed:
   Again plays (the current song, the previous one, one whose link has run
   out, nothing); what the song notification says; pausing on screen lock;
   when to block suspend while playing and when to release it;
-  checking the proxy settings; what the D-Bus scripting methods answer;
+  checking the proxy settings; the account line of the main menu; what the D-Bus scripting methods answer;
   what a station export file holds; where a click or drag on the progress
   bar seeks to) are
   tested as functions. The lyrics lookup (the request, and the answers
@@ -187,8 +189,9 @@ Changed:
   items, the Play Again menu items and the replay in GStreamer itself
   (starting a song again, then going on with the queue), the station
   editor's Export button and its file dialog, clicking and dragging
-  the progress bar, and the Shuffle check boxes in the station list have
-  no automated tests.
+  the progress bar, the Shuffle check boxes in the station list, and the
+  account line in the main menu (shown while signed in, gone after Sign
+  Out) have no automated tests.
 - With a real account, on KDE Plasma (X11): sign-in from the keyring, the
   station list, album art, playback, MPRIS and the tray item were seen to
   work.
@@ -201,7 +204,8 @@ Changed:
   scripting interface on a real bus, Always on Top (on X11, and its
   absence on Wayland), Stop or Quit After This Song, bookmarks, Play Again, the Skip Songs Heard Recently switch in Preferences, seeking within a song, and choosing the stations
   Shuffle draws from (user.setQuickMix has not been sent to the real
-  Pandora). LRCLIB itself has never been called. No traffic has
+  Pandora), and the account line in the main menu (the `isSubscriber`
+  answer of the real Pandora has not been seen). LRCLIB itself has never been called. No traffic has
   gone through a real HTTP or SOCKS proxy, for the Pandora calls, the
   lyrics or the audio.
 - The release workflow ran once, for v0.2.0. Its download passed the
@@ -278,7 +282,7 @@ refer to that repository (`#n` issue, `PR n` pull request).
 - [x] Copy a link to the song (#46)
 - [ ] Find the song on other services (#217, PR 248)
 - [x] Keep the computer awake while playing (#219, #331)
-- [ ] Show subscriber status (#235)
+- [x] Show subscriber status (#235)
 - [x] Export a station's seeds and ratings to a file (#346)
 
 ### Upstream bugs to watch for here

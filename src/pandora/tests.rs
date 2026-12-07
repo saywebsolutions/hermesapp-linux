@@ -240,6 +240,31 @@ fn subscriber_logs_in_again_as_desktop_client() {
 }
 
 #[test]
+fn not_a_subscriber_when_pandora_says_so() {
+    let server = server();
+    server.result(
+        "auth.userLogin",
+        json!({ "userId": "7", "userAuthToken": "user-token-0", "isSubscriber": false }),
+    );
+    let client = logged_in(&server);
+    assert!(!client.is_subscriber());
+    assert_eq!(server.last().1["returnIsSubscriber"], true);
+}
+
+#[test]
+fn not_a_subscriber_when_pandora_does_not_say() {
+    let server = server();
+    server.result(
+        "auth.userLogin",
+        json!({ "userId": "7", "userAuthToken": "user-token-0" }),
+    );
+    let client = logged_in(&server);
+    assert!(client.authenticated());
+    assert!(!client.is_subscriber());
+    assert_eq!(client.device(), &ANDROID);
+}
+
+#[test]
 fn wrong_password() {
     let server = server();
     server.fail("auth.userLogin", INVALID_PASSWORD);
